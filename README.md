@@ -28,7 +28,7 @@ At any lap **N** of a Formula 1 race, predict each driver's probability of winni
 ## Status
 
 - [x] Phase 0: Project setup & infrastructure config
-- [ ] Phase 1: Data exploration
+- [x] Phase 1: Data exploration
 - [ ] Phase 2: Database & ingestion pipeline
 - [ ] Phase 3: Feature engineering
 - [ ] Phase 4: Modeling & evaluation
