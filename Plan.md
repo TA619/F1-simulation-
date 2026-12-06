@@ -49,10 +49,10 @@ Output of this phase: a notebook, plus a written list of data quirks you must ha
 
 Phase 2: Database and ingestion pipeline (Days 4 to 6)
 Schema (PostgreSQL):
-races(race_id, season, round, name, circuit, date, total_laps)
+races(race_id, season, round, name, circuit, date, race_start_ts, total_laps)
 drivers(driver_id, code, name)
-laps(race_id, driver_id, lap_number, position, lap_time_ms, compound, tyre_age, stint, is_pit_in, is_pit_out, track_status, gap_to_leader_s)
-results(race_id, driver_id, grid_position, final_position, status)
+laps(race_id, driver_id, lap_number, position, lap_time_ms, lap_start_ts, lap_end_ts, compound, tyre_age, stint, is_pit_in, is_pit_out, safety_car, vsc, yellow, red, gap_to_leader_s)
+results(race_id, driver_id, constructor, grid_position, is_pit_lane_start, final_position, status)
 weather(race_id, lap_number, air_temp, track_temp, rain)
 Write ingestion/load_race.py, which takes a season and round, pulls the data, cleans it, and upserts it into Postgres.
 Write ingestion/backfill.py to loop over all races, with retries and logging. Make it idempotent, so re-running doesn't duplicate rows. This is a good interview talking point.
@@ -93,10 +93,10 @@ Implement this as a pure function: build_features(race_id, lap) -> DataFrame. Pu
 Tests: assert that features at lap N don't change when you delete laps after N from the input. This is a strong test for leakage.
 
 Phase 4: Modeling and evaluation (Days 10 to 14)
-Split by season, never randomly:
-Train: 2018 to 2022
-Validation: 2023
-Test: 2024 (touch this only once at the end)
+Split by season/chronology, never randomly (per ADR-005):
+Train: 2023 + 2024 Rounds 1–16 (39 races)
+Validation: 2024 Rounds 17–24 (8 races)
+Test: 2025 (24 races, touch this only once at the end)
 Baselines:
 Baseline A: probability from grid position only.
 Baseline B: probability from current position at lap N. This one is strong late in the race, so be honest about that.

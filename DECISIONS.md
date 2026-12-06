@@ -27,3 +27,9 @@ Log of technical decisions, alternatives considered, and trade-offs made while b
 - **Decision:** Keep `.agents/`, `ECC/`, `skills-lock.json`, and raw `data/` in `.gitignore`, and ship each Phase 0 milestone as an isolated, sequential commit.
 - **Alternatives Considered:** Committing `.agents/` or bundling all setup files into one commit.
 - **Trade-offs:** Keeps the repository focused strictly on application code, tests, infrastructure, and documentation.
+
+## ADR-005: Free Data Sourcing via Jolpica + OpenF1 APIs (`2023–2025` Scope)
+- **Context:** `Plan.md` originally specified FastF1 (`livetiming.formula1.com`), which now returns `HTTP 401` without paid F1 TV authentication (`F1_USERNAME` / `F1_PASSWORD`).
+- **Decision:** Lock the dataset to **2023–2025** (`71` races) using free, unauthenticated APIs: **Jolpica API** (`api.jolpi.ca/ergast/f1`) for schedules, results, `grid_position`, `constructor`, per-lap `position`/`lap_time_ms`, and `pitstops`, joined with **OpenF1 API** (`api.openf1.org/v1`) for tyre `stints`, `weather`, `race_control` (SC/VSC/Yellow/Red), and `pit` timestamps. Use chronological splits: **Train** `2023 + 2024 R1–R16` (39 races), **Validation** `2024 R17–R24` (8 races), **Held-out Test** `2025` (24 races).
+- **Alternatives Considered:** Requiring a paid F1 TV subscription, or mixing 2018–2022 Jolpica-only rows (100% `NULL` tyre/weather/SC) with 2023–2025 rows.
+- **Trade-offs:** Avoids severe 2018–2022 vs. 2023–2025 missing-feature distribution shift and keeps the entire pipeline 100% free and reproducible, at the cost of a 3-season (`71`-race) corpus instead of 7 seasons.
