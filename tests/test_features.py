@@ -73,6 +73,29 @@ def _build_lap_rows(t0: datetime) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _build_prior_results() -> pd.DataFrame:
+    rows = [
+        ("2024_07", "lec", "Ferrari", 3, date(2024, 5, 19), 7),
+        ("2024_07", "pia", "McLaren", 4, date(2024, 5, 19), 7),
+        ("2024_08", "lec", "Ferrari", 1, date(2024, 5, 26), 8),
+        ("2024_09", "lec", "Ferrari", 20, date(2024, 6, 9), 9),
+    ]
+    return pd.DataFrame(
+        [
+            {
+                "race_id": rid,
+                "driver_id": did,
+                "constructor": team,
+                "final_position": pos,
+                "race_date": rdate,
+                "season": 2024,
+                "round": rnd,
+            }
+            for rid, did, team, pos, rdate, rnd in rows
+        ]
+    )
+
+
 def _synthetic_race_tables() -> dict[str, Any]:
     t0 = datetime(2024, 5, 26, 13, 0, 0, tzinfo=UTC)
     return {
@@ -113,46 +136,7 @@ def _synthetic_race_tables() -> dict[str, Any]:
                 {"lap_number": 5, "track_temp": 30.0, "rain": True},
             ]
         ),
-        "prior_results_df": pd.DataFrame(
-            [
-                {
-                    "race_id": "2024_07",
-                    "driver_id": "lec",
-                    "constructor": "Ferrari",
-                    "final_position": 3,
-                    "race_date": date(2024, 5, 19),
-                    "season": 2024,
-                    "round": 7,
-                },
-                {
-                    "race_id": "2024_07",
-                    "driver_id": "pia",
-                    "constructor": "McLaren",
-                    "final_position": 4,
-                    "race_date": date(2024, 5, 19),
-                    "season": 2024,
-                    "round": 7,
-                },
-                {
-                    "race_id": "2024_08",
-                    "driver_id": "lec",
-                    "constructor": "Ferrari",
-                    "final_position": 1,
-                    "race_date": date(2024, 5, 26),
-                    "season": 2024,
-                    "round": 8,
-                },
-                {
-                    "race_id": "2024_09",
-                    "driver_id": "lec",
-                    "constructor": "Ferrari",
-                    "final_position": 20,
-                    "race_date": date(2024, 6, 9),
-                    "season": 2024,
-                    "round": 9,
-                },
-            ]
-        ),
+        "prior_results_df": _build_prior_results(),
     }
 
 
@@ -220,19 +204,42 @@ def test_overtake_on_lap_n_and_nat_lap_end_ts_guard() -> None:
     df = build_features_from_data(lap=3, **tables).set_index("driver_id")
     assert df.loc["pia", "position"] == 1
     assert df.loc["lec", "position"] == 2
+    assert pd.isna(df.loc["lec", "gap_to_leader"])
     assert df.loc["hul", "position"] == 3
+    assert df.loc["hul", "gap_to_car_ahead"] == 11.0
+    assert df.loc["lec", "gap_to_car_behind"] == 11.0
     assert df.loc["lec", "laps_behind"] == 0
-    # hul had NaT on lap 3 so must stay on lap 2 (laps_behind=0 at lap 3, NOT jumped to lap 3)
+    # hul had NaT on lap 3 so stays on lap 2; NaT on lap 2 must also be excluded
     assert df.loc["hul", "tyre_age"] == 1
+
+    laps_nat_l2 = laps.copy()
+    laps_nat_l2.loc[
+        (laps_nat_l2["driver_id"] == "hul") & (laps_nat_l2["lap_number"] == 2), "lap_end_ts"
+    ] = pd.NaT
+    tables["laps_df"] = laps_nat_l2
+    df_nat_l2 = build_features_from_data(lap=3, **tables).set_index("driver_id")
+    assert df_nat_l2.loc["hul", "tyre_age"] == 0
+    assert df_nat_l2.loc["hul", "laps_behind"] == 1
 
 
 def test_edge_cases_empty_lap1_and_validation() -> None:
-    """Verify lap 1 seeding, empty inputs, VSC, missing pace/gaps, and lap<1 checks."""
+    """Verify lap 1-2 starter retention, empty inputs, missing pace/gaps, and lap<1 checks."""
     tables = _synthetic_race_tables()
     df_lap1 = build_features_from_data(lap=1, **tables).set_index("driver_id")
     assert set(df_lap1.index) == {"lec", "pia", "hul"}
     assert pd.isna(df_lap1.loc["lec", "rolling_pace"])
     assert df_lap1.loc["pia", "tyre_compound"] == "UNKNOWN"
+
+    # Slow starter completing lap 1 at t0+200s (after lap 2 leader at t0+160s) stays at lap 2
+    slow_laps = tables["laps_df"].copy()
+    slow_laps.loc[
+        (slow_laps["driver_id"] == "hul") & (slow_laps["lap_number"] == 1), "lap_end_ts"
+    ] = datetime(2024, 5, 26, 13, 3, 20, tzinfo=UTC)
+    tables_slow = dict(tables, laps_df=slow_laps)
+    df_lap2 = build_features_from_data(lap=2, **tables_slow).set_index("driver_id")
+    assert "hul" in df_lap2.index
+    assert df_lap2.loc["hul", "laps_behind"] == 1
+    assert pd.isna(df_lap2.loc["hul", "gap_to_leader"])
 
     empty = build_features_from_data(
         tables["race_info"],
@@ -254,20 +261,34 @@ def test_p1_nat_lap_end_ts_and_same_date_prior_round_exclusion() -> None:
     laps = tables["laps_df"].copy()
     laps.loc[(laps["driver_id"] == "lec") & (laps["lap_number"] == 3), "lap_end_ts"] = pd.NaT
     tables["laps_df"] = laps
-    tables["prior_results_df"] = pd.DataFrame([
-        {
-            "race_id": "2024_07b", "driver_id": "lec", "constructor": "Ferrari",
-            "final_position": 2, "race_date": date(2024, 5, 26), "season": 2024, "round": 7,
-        },
-        {
-            "race_id": "2024_08b", "driver_id": "lec", "constructor": "Ferrari",
-            "final_position": 20, "race_date": date(2024, 5, 26), "season": 2024, "round": 9,
-        },
-    ])
+    tables["prior_results_df"] = pd.DataFrame(
+        [
+            {
+                "race_id": "2024_07b",
+                "driver_id": "lec",
+                "constructor": "Ferrari",
+                "final_position": 2,
+                "race_date": date(2024, 5, 26),
+                "season": 2024,
+                "round": 7,
+            },
+            {
+                "race_id": "2024_08b",
+                "driver_id": "lec",
+                "constructor": "Ferrari",
+                "final_position": 20,
+                "race_date": date(2024, 5, 26),
+                "season": 2024,
+                "round": 9,
+            },
+        ]
+    )
 
     df = build_features_from_data(lap=3, **tables).set_index("driver_id")
     assert df.loc["lec", "position"] == 1
     assert df.loc["lec", "driver_form_avg_finish"] == 2.0
+    assert df.loc["pia", "stops_made"] == 0
+    assert df.loc["pia", "tyre_age"] == 1
 
 
 def _sqlite_fk_engine():
