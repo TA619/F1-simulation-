@@ -91,6 +91,7 @@ def _coerce_output_dtypes(df: pd.DataFrame) -> pd.DataFrame:
         out[col] = out[col].fillna(False).astype("bool")
     return out
 
+
 FormMap = dict[str, tuple[float | None, float | None]]
 
 
@@ -116,12 +117,13 @@ def _resolve_leader_end_ts(laps_df: pd.DataFrame, lap: int) -> pd.Timestamp | No
     if lap_n.empty or "lap_end_ts" not in lap_n.columns:
         return None
 
-    leader_rows = lap_n[lap_n["position"] == 1]
-    if not leader_rows.empty:
-        candidates = leader_rows["lap_end_ts"].dropna()
-        return pd.Timestamp(candidates.iloc[0]) if not candidates.empty else None
+    ts_series = pd.to_datetime(lap_n["lap_end_ts"], utc=True, errors="coerce")
+    has_leader = bool((lap_n["position"] == 1).any())
+    if has_leader:
+        leader_ts = ts_series[lap_n["position"] == 1].dropna()
+        return pd.Timestamp(leader_ts.iloc[0]) if not leader_ts.empty else None
 
-    valid_ts = lap_n["lap_end_ts"].dropna()
+    valid_ts = ts_series.dropna()
     return pd.Timestamp(valid_ts.min()) if not valid_ts.empty else None
 
 
@@ -132,7 +134,7 @@ def _filter_causal_laps(laps_df: pd.DataFrame, lap: int) -> pd.DataFrame:
 
     up_to_n = laps_df[laps_df["lap_number"] <= lap].copy()
     leader_end_ts = _resolve_leader_end_ts(up_to_n, lap)
-    if leader_end_ts is None:
+    if leader_end_ts is None or pd.isna(leader_end_ts):
         mask = (up_to_n["lap_number"] < lap) | (
             (up_to_n["lap_number"] == lap) & (up_to_n["position"] == 1)
         )
@@ -140,13 +142,15 @@ def _filter_causal_laps(laps_df: pd.DataFrame, lap: int) -> pd.DataFrame:
 
     end_ts_series = pd.to_datetime(up_to_n["lap_end_ts"], utc=True, errors="coerce")
     leader_utc = pd.Timestamp(leader_end_ts)
-    if leader_utc.tzinfo is None:
-        leader_utc = leader_utc.tz_localize("UTC")
-
-    mask = (end_ts_series.notna() & (end_ts_series <= leader_utc)) | (
-        end_ts_series.isna() & (up_to_n["lap_number"] < lap)
+    leader_utc = (
+        leader_utc.tz_localize("UTC") if leader_utc.tzinfo is None else leader_utc.tz_convert("UTC")
     )
-    return up_to_n[mask].copy()
+
+    verified = end_ts_series.notna() & (end_ts_series <= leader_utc)
+    is_lap_n_leader = (up_to_n["lap_number"] == lap) & (up_to_n["position"] == 1)
+    max_verified = up_to_n.loc[verified | is_lap_n_leader].groupby("driver_id")["lap_number"].max()
+    proven_prior = (up_to_n["lap_number"] <= up_to_n["driver_id"].map(max_verified)).fillna(False)
+    return up_to_n[verified | proven_prior | is_lap_n_leader].copy()
 
 
 def _compute_sc_and_weather_context(
@@ -385,15 +389,15 @@ def _summarize_driver_snapshot(
     )
 
 
-def _seed_uncompleted_lap1_starters(
+def _seed_uncompleted_starters(
     rows: list[dict[str, Any]],
     results_df: pd.DataFrame,
     ctx: _RaceSnapshotContext,
     driver_forms: FormMap,
     team_forms: FormMap,
 ) -> list[dict[str, Any]]:
-    """At lap 1, include starters whose lap 1 ends after leader_lap_end_ts without leakage."""
-    if ctx.lap != 1 or results_df.empty:
+    """Retain starters who have not yet completed a causal lap by lap N without leakage."""
+    if results_df.empty:
         return rows
     present = {row["driver_id"] for row in rows}
     seeded = list(rows)
@@ -422,6 +426,7 @@ def _compute_causal_gap_to_leader(
     pos: int,
     lap: int,
     leader_end_by_lap: dict[int, pd.Timestamp],
+    leader_pos_by_lap: dict[int, int | None],
 ) -> float | None:
     """Compute causal gap to current lap-N leader for lead-lap cars only."""
     if pos == 1:
@@ -432,9 +437,12 @@ def _compute_causal_gap_to_leader(
     d_end = row["_latest_end_ts"]
     l_end = leader_end_by_lap.get(latest_lap)
     if pd.notna(d_end) and l_end is not None and pd.notna(l_end):
-        return round(max(0.0, (d_end - l_end).total_seconds()), 3)
-    raw_gap = row["gap_to_leader"]
-    return max(0.0, float(raw_gap)) if raw_gap is not None else None
+        delta = (d_end - l_end).total_seconds()
+        return round(delta, 3) if delta >= 0 else None
+    if leader_pos_by_lap.get(latest_lap) == 1:
+        raw_gap = row["gap_to_leader"]
+        return max(0.0, float(raw_gap)) if raw_gap is not None else None
+    return None
 
 
 def _with_inter_car_gaps(enriched: list[dict[str, Any]], lap: int) -> list[dict[str, Any]]:
@@ -445,7 +453,16 @@ def _with_inter_car_gaps(enriched: list[dict[str, Any]], lap: int) -> list[dict[
             row["gap_to_car_ahead"] = 0.0
             continue
         prev = updated[idx - 1]
-        comparable = (row["_latest_lap"] == prev["_latest_lap"]) or (
+        same_lap = row["_latest_lap"] == prev["_latest_lap"]
+        ts_ready = pd.notna(row["_latest_end_ts"]) and pd.notna(prev["_latest_end_ts"])
+        if same_lap and ts_ready:
+            gap_diff = round(
+                max(0.0, (row["_latest_end_ts"] - prev["_latest_end_ts"]).total_seconds()), 3
+            )
+            row["gap_to_car_ahead"] = gap_diff
+            prev["gap_to_car_behind"] = gap_diff
+            continue
+        comparable = same_lap or (
             idx == 1 and prev["_latest_lap"] == lap and row["_latest_lap"] == lap - 1
         )
         if comparable and row["gap_to_leader"] is not None and prev["gap_to_leader"] is not None:
@@ -464,10 +481,12 @@ def _rank_and_compute_relative_features(
     if not rows:
         return _coerce_output_dtypes(pd.DataFrame())
 
+    laps_with_nat = {row["_latest_lap"] for row in rows if pd.isna(row["_latest_end_ts"])}
+
     def _sort_key(row: dict[str, Any]) -> tuple[int, float, int]:
-        end_ts = row["_latest_end_ts"]
-        ts_val = end_ts.timestamp() if pd.notna(end_ts) else float("inf")
-        return (-row["_latest_lap"], ts_val, row["_raw_pos"])
+        if row["_latest_lap"] in laps_with_nat:
+            return (-row["_latest_lap"], 0.0, row["_raw_pos"])
+        return (-row["_latest_lap"], row["_latest_end_ts"].timestamp(), row["_raw_pos"])
 
     sorted_rows = sorted(rows, key=_sort_key)
     leader_id = sorted_rows[0]["driver_id"]
@@ -475,9 +494,13 @@ def _rank_and_compute_relative_features(
 
     leader_rows = causal_laps[causal_laps["driver_id"] == leader_id]
     leader_end_by_lap = {
-        int(r["lap_number"]): pd.to_datetime(r["lap_end_ts"], utc=True, errors="coerce")
+        int(r["lap_number"]): ts
         for r in leader_rows.to_dict(orient="records")
-        if pd.notna(r.get("lap_end_ts"))
+        if pd.notna(ts := pd.to_datetime(r.get("lap_end_ts"), utc=True, errors="coerce"))
+    }
+    leader_pos_by_lap = {
+        int(r["lap_number"]): (int(r["position"]) if pd.notna(r.get("position")) else None)
+        for r in leader_rows.to_dict(orient="records")
     }
 
     enriched: list[dict[str, Any]] = []
@@ -486,7 +509,7 @@ def _rank_and_compute_relative_features(
         pos = idx + 1
         updated["position"] = pos
         updated["gap_to_leader"] = _compute_causal_gap_to_leader(
-            updated, pos, lap, leader_end_by_lap
+            updated, pos, lap, leader_end_by_lap, leader_pos_by_lap
         )
         if leader_pace is not None and updated["rolling_pace"] is not None:
             updated["pace_delta_vs_leader"] = round(updated["rolling_pace"] - leader_pace, 4)
@@ -520,7 +543,7 @@ def _build_driver_rows(
                 team_forms.get(team, (None, None)),
             )
         )
-    return _seed_uncompleted_lap1_starters(rows, results_df, ctx, driver_forms, team_forms)
+    return _seed_uncompleted_starters(rows, results_df, ctx, driver_forms, team_forms)
 
 
 def build_features_from_data(
