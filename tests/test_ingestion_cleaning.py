@@ -76,7 +76,6 @@ def test_match_openf1_session_fallback_and_country_alias() -> None:
     assert matched is not None
     assert matched["session_key"] == 9149
 
-    # +/-1 day fallback when UTC date differs from local race date
     near = match_openf1_session(
         {"date": "2023-11-20", "Circuit": {"circuitName": "", "Location": {"country": "USA"}}},
         [sessions[1]],
@@ -140,17 +139,26 @@ def test_clean_race_data_rules(race_inputs: dict[str, Any]) -> None:
     assert weather_by_lap[3]["air_temp"] == 23.0
 
 
-def test_missing_lap_time_invalidates_cumulative_gap_and_uses_openf1_fallback(
+def test_missing_lap_time_invalidates_gap_without_rebasing_and_uses_openf1_fallback(
     race_inputs: dict[str, Any],
 ) -> None:
-    """Missing lap_time_ms without OpenF1 fallback must yield gap_to_leader_s=None."""
-    race_inputs["jolpica_laps"][1]["Timings"][1]["time"] = None
+    """Missing P1 lap time must not rebase P2 to 0.0; OpenF1 lap_duration recovers it."""
+    race_inputs["jolpica_laps"][1]["Timings"][0]["time"] = None
     bundle = clean_race_data(season=2023, round_num=6, **race_inputs)
     laps_by_key = {(r["driver_id"], r["lap_number"]): r for r in bundle.laps}
 
+    assert laps_by_key[("max_verstappen", 2)]["gap_to_leader_s"] is None
     assert laps_by_key[("perez", 2)]["gap_to_leader_s"] is None
     assert laps_by_key[("perez", 3)]["gap_to_leader_s"] is None
-    assert laps_by_key[("max_verstappen", 2)]["gap_to_leader_s"] == 0.0
+
+    # With OpenF1 lap_duration fallback (78.0s), P1 cum time and P2 gap (3.0s) recover
+    race_inputs["openf1_laps"] = [
+        {"driver_number": 1, "lap_number": 2, "lap_duration": 78.0, "is_pit_out_lap": False}
+    ]
+    recovered = clean_race_data(season=2023, round_num=6, **race_inputs)
+    recovered_laps = {(r["driver_id"], r["lap_number"]): r for r in recovered.laps}
+    assert recovered_laps[("max_verstappen", 2)]["lap_time_ms"] == 78000
+    assert recovered_laps[("perez", 2)]["gap_to_leader_s"] == 3.0
 
 
 def test_lap1_date_start_back_calculated_and_no_early_weather_leak(
@@ -177,7 +185,6 @@ def test_lap1_date_start_back_calculated_and_no_early_weather_leak(
     bundle = clean_race_data(season=2023, round_num=6, **race_inputs)
     laps_by_key = {(r["driver_id"], r["lap_number"]): r for r in bundle.laps}
 
-    # Lap 1 (80s) ends at Lap 2 start (13:04:20), so Lap 1 start is 13:03:00
     assert laps_by_key[("max_verstappen", 1)]["lap_start_ts"] == datetime(
         2023, 5, 28, 13, 3, 0, tzinfo=UTC
     )
@@ -186,10 +193,10 @@ def test_lap1_date_start_back_calculated_and_no_early_weather_leak(
     assert weather_by_lap[2]["rain"] is True
 
 
-def test_race_control_sector_clear_and_red_flag_transitions(
+def test_race_control_vsc_to_sc_pit_exit_green_and_sector_clear(
     race_inputs: dict[str, Any],
 ) -> None:
-    """Sector CLEAR must not erase another sector's yellow; RED clears yellow/SC."""
+    """VSC->SC clears vsc; GREEN LIGHT PIT EXIT keeps SC; sector CLEAR preserves other sectors."""
     race_inputs["openf1_race_control"] = [
         {
             "date": "2023-05-28T13:00:20+00:00",
@@ -213,16 +220,26 @@ def test_race_control_sector_clear_and_red_flag_transitions(
             "message": "CLEAR IN SECTOR 1",
         },
         {
-            "date": "2023-05-28T13:02:00+00:00",
+            "date": "2023-05-28T13:01:30+00:00",
+            "category": "SafetyCar",
+            "message": "VIRTUAL SAFETY CAR DEPLOYED",
+        },
+        {
+            "date": "2023-05-28T13:02:30+00:00",
+            "category": "SafetyCar",
+            "message": "SAFETY CAR DEPLOYED",
+        },
+        {
+            "date": "2023-05-28T13:03:10+00:00",
             "scope": "Track",
-            "flag": "RED",
-            "message": "RED FLAG",
+            "flag": "GREEN",
+            "message": "GREEN LIGHT - PIT EXIT OPEN",
         },
     ]
     bundle = clean_race_data(season=2023, round_num=6, **race_inputs)
     laps_by_key = {(r["driver_id"], r["lap_number"]): r for r in bundle.laps}
 
     assert laps_by_key[("max_verstappen", 1)]["yellow"] is True
-    assert laps_by_key[("max_verstappen", 2)]["red"] is True
-    assert laps_by_key[("max_verstappen", 3)]["red"] is True
-    assert laps_by_key[("max_verstappen", 3)]["yellow"] is False
+    assert laps_by_key[("max_verstappen", 2)]["vsc"] is True
+    assert laps_by_key[("max_verstappen", 3)]["safety_car"] is True
+    assert laps_by_key[("max_verstappen", 3)]["vsc"] is False
