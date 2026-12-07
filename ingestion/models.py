@@ -31,7 +31,7 @@ class Race(Base):
     round: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     circuit: Mapped[str] = mapped_column(String(128), nullable=False)
-    date: Mapped[date] = mapped_column(Date, nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     race_start_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_laps: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
