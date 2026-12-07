@@ -31,6 +31,27 @@ class CleanedRaceBundle:
     weather: list[dict[str, Any]]
 
 
+@dataclass
+class _TrackState:
+    safety_car: bool = False
+    vsc: bool = False
+    red: bool = False
+    track_yellow: bool = False
+    yellow_sectors: set[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.yellow_sectors is None:
+            self.yellow_sectors = set()
+
+    def snapshot(self) -> dict[str, bool]:
+        return {
+            "safety_car": self.safety_car,
+            "vsc": self.vsc,
+            "yellow": self.track_yellow or bool(self.yellow_sectors),
+            "red": self.red,
+        }
+
+
 def make_race_id(season: int, round_num: int) -> str:
     """Create a deterministic race_id from season and round number."""
     return f"{season}_{round_num:02d}"
@@ -98,8 +119,8 @@ def match_openf1_session(
     if not race_date_str:
         return None
     target_date = date.fromisoformat(race_date_str)
-    country = race_meta.get("Circuit", {}).get("Location", {}).get("country", "")
-    circuit_name = race_meta.get("Circuit", {}).get("circuitName", "").lower()
+    country = str(race_meta.get("Circuit", {}).get("Location", {}).get("country") or "")
+    circuit_name = str(race_meta.get("Circuit", {}).get("circuitName") or "").lower()
 
     exact_matches: list[dict[str, Any]] = []
     near_matches: list[dict[str, Any]] = []
@@ -120,8 +141,8 @@ def match_openf1_session(
         return candidates[0]
 
     for session in candidates:
-        s_country = str(session.get("country_name", ""))
-        s_circuit = str(session.get("circuit_short_name", "")).lower()
+        s_country = str(session.get("country_name") or "")
+        s_circuit = str(session.get("circuit_short_name") or "").lower()
         if _countries_match(country, s_country) or (
             s_circuit and s_circuit in circuit_name
         ):
@@ -168,6 +189,45 @@ def build_driver_number_map(
     return mapping
 
 
+def _apply_race_control_event(state: _TrackState, item: dict[str, Any]) -> None:
+    """Update mutable _TrackState from a single OpenF1 race_control message."""
+    category = str(item.get("category") or "")
+    scope = str(item.get("scope") or "").upper()
+    sector = str(item.get("sector") or "")
+    flag = str(item.get("flag") or "").upper()
+    msg = str(item.get("message") or "").upper()
+    assert state.yellow_sectors is not None
+
+    if category == "SafetyCar":
+        if "VIRTUAL SAFETY CAR DEPLOYED" in msg:
+            state.vsc, state.safety_car = True, False
+        elif "VIRTUAL SAFETY CAR ENDING" in msg or "VIRTUAL SAFETY CAR ENDED" in msg:
+            state.vsc = False
+        elif "SAFETY CAR DEPLOYED" in msg:
+            state.safety_car, state.vsc = True, False
+        elif "SAFETY CAR IN THIS LAP" in msg or "SAFETY CAR ENDING" in msg:
+            state.safety_car = False
+
+    if flag == "RED":
+        state.red, state.safety_car, state.vsc, state.track_yellow = True, False, False, False
+        state.yellow_sectors.clear()
+    elif flag in {"YELLOW", "DOUBLE YELLOW"}:
+        if scope == "SECTOR" and sector:
+            state.yellow_sectors.add(sector)
+        else:
+            state.track_yellow = True
+    elif flag in {"GREEN", "CLEAR"}:
+        if scope == "SECTOR" and sector:
+            state.yellow_sectors.discard(sector)
+        elif scope in {"", "TRACK"}:
+            state.red, state.track_yellow = False, False
+            state.yellow_sectors.clear()
+            if "TRACK CLEAR" in msg or flag == "CLEAR" or (
+                "GREEN LIGHT" in msg and "PIT EXIT" not in msg
+            ):
+                state.safety_car, state.vsc = False, False
+
+
 def _build_track_status_intervals(
     race_control: list[dict[str, Any]],
 ) -> list[tuple[datetime, dict[str, bool]]]:
@@ -179,53 +239,11 @@ def _build_track_status_intervals(
             events.append((ts, item))
     events.sort(key=lambda pair: pair[0])
 
-    safety_car = False
-    vsc = False
-    red = False
-    track_yellow = False
-    yellow_sectors: set[str] = set()
+    state = _TrackState()
     snapshots: list[tuple[datetime, dict[str, bool]]] = []
-
     for ts, item in events:
-        category = str(item.get("category") or "")
-        scope = str(item.get("scope") or "").upper()
-        sector = str(item.get("sector") or "")
-        flag = str(item.get("flag") or "").upper()
-        msg = str(item.get("message") or "").upper()
-
-        if category == "SafetyCar":
-            if "VIRTUAL SAFETY CAR DEPLOYED" in msg:
-                vsc = True
-            elif "VIRTUAL SAFETY CAR ENDING" in msg or "VIRTUAL SAFETY CAR ENDED" in msg:
-                vsc = False
-            elif "SAFETY CAR DEPLOYED" in msg:
-                safety_car = True
-            elif "SAFETY CAR IN THIS LAP" in msg or "SAFETY CAR ENDING" in msg:
-                safety_car = False
-
-        if flag == "RED":
-            red, safety_car, vsc, track_yellow = True, False, False, False
-            yellow_sectors.clear()
-        elif flag in {"YELLOW", "DOUBLE YELLOW"}:
-            if scope == "SECTOR" and sector:
-                yellow_sectors.add(sector)
-            else:
-                track_yellow = True
-        elif flag in {"GREEN", "CLEAR"}:
-            if scope == "SECTOR" and sector:
-                yellow_sectors.discard(sector)
-            else:
-                red, track_yellow, safety_car, vsc = False, False, False, False
-                yellow_sectors.clear()
-
-        snapshot = {
-            "safety_car": safety_car,
-            "vsc": vsc,
-            "yellow": track_yellow or bool(yellow_sectors),
-            "red": red,
-        }
-        snapshots.append((ts, snapshot))
-
+        _apply_race_control_event(state, item)
+        snapshots.append((ts, state.snapshot()))
     return snapshots
 
 
@@ -316,6 +334,15 @@ def _clean_results(
     return list(drivers_by_id.values()), list(results_by_id.values())
 
 
+def _is_rainfall(raw_rainfall: Any) -> bool:
+    if isinstance(raw_rainfall, bool):
+        return raw_rainfall
+    try:
+        return int(float(raw_rainfall or 0)) > 0
+    except (TypeError, ValueError):
+        return bool(raw_rainfall)
+
+
 def _clean_weather(
     race_id: str,
     total_laps: int,
@@ -339,6 +366,8 @@ def _clean_weather(
         cutoff_ts = leader_end_by_lap.get(lap_num)
         if cutoff_ts is None or parsed_weather[0][0] > cutoff_ts:
             continue
+        if parsed_weather[idx][0] > cutoff_ts:
+            idx = 0
         while idx + 1 < len(parsed_weather) and parsed_weather[idx + 1][0] <= cutoff_ts:
             idx += 1
         chosen = parsed_weather[idx][1]
@@ -350,7 +379,7 @@ def _clean_weather(
                 "lap_number": lap_num,
                 "air_temp": float(air_temp) if air_temp is not None else None,
                 "track_temp": float(track_temp) if track_temp is not None else None,
-                "rain": bool(chosen.get("rainfall", 0)),
+                "rain": _is_rainfall(chosen.get("rainfall", 0)),
             }
         )
 
@@ -394,7 +423,9 @@ def _resolve_lap_timing(
 
     lap_time_ms = raw_lap_time_ms
     if lap_time_ms is None and of1_lap and of1_lap.get("lap_duration") is not None:
-        lap_time_ms = round(float(of1_lap["lap_duration"]) * 1000)
+        duration_ms = round(float(of1_lap["lap_duration"]) * 1000)
+        if duration_ms > 0:
+            lap_time_ms = duration_ms
     if lap_time_ms is None and of1_start is not None and next_start is not None:
         delta_ms = round((next_start - of1_start).total_seconds() * 1000)
         if delta_ms > 0:
@@ -415,6 +446,168 @@ def _resolve_lap_timing(
     return lap_time_ms, lap_start_ts, lap_end_ts
 
 
+def _group_jolpica_laps(
+    jolpica_laps: list[dict[str, Any]],
+) -> tuple[dict[str, dict[int, dict[str, Any]]], int]:
+    """Pivot Jolpica lap timings into {driver_id: {lap_number: entry}}."""
+    grouped: dict[str, dict[int, dict[str, Any]]] = {}
+    max_lap_num = 0
+    for lap_entry in jolpica_laps:
+        lap_num = int(lap_entry["number"])
+        max_lap_num = max(max_lap_num, lap_num)
+        for timing in lap_entry.get("Timings", []):
+            driver_id = str(timing["driverId"])
+            grouped.setdefault(driver_id, {})[lap_num] = {
+                "lap_number": lap_num,
+                "position": int(timing["position"])
+                if timing.get("position") is not None
+                else None,
+                "lap_time_ms": parse_lap_time_ms(timing.get("time")),
+            }
+    return grouped, max_lap_num
+
+
+def _build_lap_record(
+    race_id: str,
+    driver_id: str,
+    entry: dict[str, Any],
+    lap_time_ms: int | None,
+    lap_start_ts: datetime | None,
+    lap_end_ts: datetime | None,
+    of1_lap: dict[str, Any] | None,
+    driver_stints: list[dict[str, Any]],
+    pit_in_set: set[tuple[str, int]],
+    snapshots: list[tuple[datetime, dict[str, bool]]],
+) -> dict[str, Any]:
+    """Assemble one normalized lap row dict with pit, tyre, and track status flags."""
+    lap_num = entry["lap_number"]
+    is_pit_in = (driver_id, lap_num) in pit_in_set
+    is_pit_out = (
+        bool(of1_lap["is_pit_out_lap"])
+        if of1_lap and of1_lap.get("is_pit_out_lap") is not None
+        else (driver_id, lap_num - 1) in pit_in_set
+    )
+    stint = _find_stint_for_lap(driver_stints, lap_num)
+    stint_num = (
+        int(stint["stint_number"])
+        if stint and stint.get("stint_number") is not None
+        else None
+    )
+    compound = normalize_compound(stint.get("compound")) if stint else None
+    tyre_age = (
+        int(stint.get("tyre_age_at_start") or 0) + (lap_num - int(stint["lap_start"]))
+        if stint and stint.get("lap_start") is not None
+        else None
+    )
+    flags = _flags_for_interval(snapshots, lap_start_ts, lap_end_ts)
+
+    return {
+        "race_id": race_id,
+        "driver_id": driver_id,
+        "lap_number": lap_num,
+        "position": entry["position"],
+        "lap_time_ms": lap_time_ms,
+        "lap_start_ts": lap_start_ts,
+        "lap_end_ts": lap_end_ts,
+        "compound": compound,
+        "tyre_age": tyre_age,
+        "stint": stint_num,
+        "is_pit_in": is_pit_in,
+        "is_pit_out": is_pit_out,
+        "safety_car": flags["safety_car"],
+        "vsc": flags["vsc"],
+        "yellow": flags["yellow"],
+        "red": flags["red"],
+        "gap_to_leader_s": None,
+    }
+
+
+def _clean_driver_laps(
+    race_id: str,
+    driver_id: str,
+    entries_map: dict[int, dict[str, Any]],
+    driver_num: int | None,
+    pit_in_set: set[tuple[str, int]],
+    openf1_lap_map: dict[tuple[int, int], dict[str, Any]],
+    driver_stints: list[dict[str, Any]],
+    snapshots: list[tuple[datetime, dict[str, bool]]],
+    race_start_ts: datetime | None,
+) -> tuple[list[dict[str, Any]], dict[tuple[str, int], int | None]]:
+    """Process chronological laps for one driver and track cumulative validity."""
+    records: list[dict[str, Any]] = []
+    cum_times: dict[tuple[str, int], int | None] = {}
+    cum_ms = 0
+    cum_valid = True
+    prev_lap_num = 0
+    prev_end_ts = race_start_ts
+
+    for lap_num in sorted(entries_map):
+        entry = entries_map[lap_num]
+        is_consecutive = lap_num == prev_lap_num + 1
+        of1_lap = (
+            openf1_lap_map.get((driver_num, lap_num)) if driver_num is not None else None
+        )
+        next_of1 = (
+            openf1_lap_map.get((driver_num, lap_num + 1))
+            if driver_num is not None
+            else None
+        )
+        lap_time_ms, lap_start_ts, lap_end_ts = _resolve_lap_timing(
+            lap_num=lap_num,
+            raw_lap_time_ms=entry["lap_time_ms"],
+            of1_lap=of1_lap,
+            next_of1_lap=next_of1,
+            prev_end_ts=prev_end_ts,
+            is_consecutive=is_consecutive,
+        )
+
+        if not is_consecutive or lap_time_ms is None:
+            cum_valid = False
+        elif cum_valid:
+            cum_ms += lap_time_ms
+        cum_times[(driver_id, lap_num)] = cum_ms if cum_valid else None
+
+        prev_lap_num = lap_num
+        prev_end_ts = lap_end_ts
+        records.append(
+            _build_lap_record(
+                race_id=race_id,
+                driver_id=driver_id,
+                entry=entry,
+                lap_time_ms=lap_time_ms,
+                lap_start_ts=lap_start_ts,
+                lap_end_ts=lap_end_ts,
+                of1_lap=of1_lap,
+                driver_stints=driver_stints,
+                pit_in_set=pit_in_set,
+                snapshots=snapshots,
+            )
+        )
+
+    return records, cum_times
+
+
+def _collect_leader_end_timestamps(
+    lap_records: list[dict[str, Any]],
+) -> dict[int, datetime]:
+    """Resolve leader completion timestamps per lap, falling back to earliest end."""
+    leader_end_by_lap: dict[int, datetime] = {}
+    earliest_end_by_lap: dict[int, datetime] = {}
+    for rec in lap_records:
+        lap_end_ts = rec["lap_end_ts"]
+        if lap_end_ts is None:
+            continue
+        lap_num = rec["lap_number"]
+        if rec["position"] == 1:
+            leader_end_by_lap[lap_num] = lap_end_ts
+        if lap_num not in earliest_end_by_lap or lap_end_ts < earliest_end_by_lap[lap_num]:
+            earliest_end_by_lap[lap_num] = lap_end_ts
+
+    for lap_num, ts in earliest_end_by_lap.items():
+        leader_end_by_lap.setdefault(lap_num, ts)
+    return leader_end_by_lap
+
+
 def _clean_laps(
     race_id: str,
     jolpica_laps: list[dict[str, Any]],
@@ -426,124 +619,30 @@ def _clean_laps(
     race_start_ts: datetime | None,
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, int], int | None], dict[int, datetime], int]:
     """Build normalized lap rows, cumulative times, and leader end timestamps."""
-    driver_laps_raw: dict[str, dict[int, dict[str, Any]]] = {}
-    max_lap_num = 0
-    for lap_entry in jolpica_laps:
-        lap_num = int(lap_entry["number"])
-        max_lap_num = max(max_lap_num, lap_num)
-        for timing in lap_entry.get("Timings", []):
-            driver_id = str(timing["driverId"])
-            driver_laps_raw.setdefault(driver_id, {})[lap_num] = {
-                "lap_number": lap_num,
-                "position": int(timing["position"])
-                if timing.get("position") is not None
-                else None,
-                "lap_time_ms": parse_lap_time_ms(timing.get("time")),
-            }
-
-    cum_time_by_driver_lap: dict[tuple[str, int], int | None] = {}
+    grouped_laps, max_lap_num = _group_jolpica_laps(jolpica_laps)
     lap_records: list[dict[str, Any]] = []
-    leader_end_by_lap: dict[int, datetime] = {}
-    earliest_end_by_lap: dict[int, datetime] = {}
+    cum_time_by_driver_lap: dict[tuple[str, int], int | None] = {}
 
-    for driver_id, entries_map in driver_laps_raw.items():
-        entries = [entries_map[num] for num in sorted(entries_map)]
+    for driver_id, entries_map in grouped_laps.items():
         driver_num = driver_num_map.get(driver_id)
         driver_stints = (
             stints_by_driver.get(driver_num, []) if driver_num is not None else []
         )
-        cum_ms = 0
-        cum_valid = True
-        prev_lap_num = 0
-        prev_end_ts = race_start_ts
+        driver_rows, driver_cums = _clean_driver_laps(
+            race_id=race_id,
+            driver_id=driver_id,
+            entries_map=entries_map,
+            driver_num=driver_num,
+            pit_in_set=pit_in_set,
+            openf1_lap_map=openf1_lap_map,
+            driver_stints=driver_stints,
+            snapshots=snapshots,
+            race_start_ts=race_start_ts,
+        )
+        lap_records.extend(driver_rows)
+        cum_time_by_driver_lap.update(driver_cums)
 
-        for entry in entries:
-            lap_num = entry["lap_number"]
-            is_consecutive = lap_num == prev_lap_num + 1
-            of1_lap = (
-                openf1_lap_map.get((driver_num, lap_num))
-                if driver_num is not None
-                else None
-            )
-            next_of1_lap = (
-                openf1_lap_map.get((driver_num, lap_num + 1))
-                if driver_num is not None
-                else None
-            )
-
-            lap_time_ms, lap_start_ts, lap_end_ts = _resolve_lap_timing(
-                lap_num=lap_num,
-                raw_lap_time_ms=entry["lap_time_ms"],
-                of1_lap=of1_lap,
-                next_of1_lap=next_of1_lap,
-                prev_end_ts=prev_end_ts,
-                is_consecutive=is_consecutive,
-            )
-
-            if not is_consecutive or lap_time_ms is None:
-                cum_valid = False
-            elif cum_valid:
-                cum_ms += lap_time_ms
-            cum_time_by_driver_lap[(driver_id, lap_num)] = cum_ms if cum_valid else None
-
-            prev_lap_num = lap_num
-            prev_end_ts = lap_end_ts
-
-            if lap_end_ts is not None:
-                if entry["position"] == 1:
-                    leader_end_by_lap[lap_num] = lap_end_ts
-                if (
-                    lap_num not in earliest_end_by_lap
-                    or lap_end_ts < earliest_end_by_lap[lap_num]
-                ):
-                    earliest_end_by_lap[lap_num] = lap_end_ts
-
-            is_pit_in = (driver_id, lap_num) in pit_in_set
-            is_pit_out = (
-                bool(of1_lap["is_pit_out_lap"])
-                if of1_lap and of1_lap.get("is_pit_out_lap") is not None
-                else (driver_id, lap_num - 1) in pit_in_set
-            )
-
-            stint = _find_stint_for_lap(driver_stints, lap_num)
-            stint_num = (
-                int(stint["stint_number"])
-                if stint and stint.get("stint_number") is not None
-                else None
-            )
-            compound = normalize_compound(stint.get("compound")) if stint else None
-            tyre_age = (
-                int(stint.get("tyre_age_at_start") or 0) + (lap_num - int(stint["lap_start"]))
-                if stint and stint.get("lap_start") is not None
-                else None
-            )
-            flags = _flags_for_interval(snapshots, lap_start_ts, lap_end_ts)
-
-            lap_records.append(
-                {
-                    "race_id": race_id,
-                    "driver_id": driver_id,
-                    "lap_number": lap_num,
-                    "position": entry["position"],
-                    "lap_time_ms": lap_time_ms,
-                    "lap_start_ts": lap_start_ts,
-                    "lap_end_ts": lap_end_ts,
-                    "compound": compound,
-                    "tyre_age": tyre_age,
-                    "stint": stint_num,
-                    "is_pit_in": is_pit_in,
-                    "is_pit_out": is_pit_out,
-                    "safety_car": flags["safety_car"],
-                    "vsc": flags["vsc"],
-                    "yellow": flags["yellow"],
-                    "red": flags["red"],
-                    "gap_to_leader_s": None,
-                }
-            )
-
-    for lap_num, ts in earliest_end_by_lap.items():
-        leader_end_by_lap.setdefault(lap_num, ts)
-
+    leader_end_by_lap = _collect_leader_end_timestamps(lap_records)
     return lap_records, cum_time_by_driver_lap, leader_end_by_lap, max_lap_num
 
 
@@ -551,8 +650,12 @@ def _populate_gaps(
     lap_records: list[dict[str, Any]],
     cum_time_by_driver_lap: dict[tuple[str, int], int | None],
 ) -> None:
-    """Compute gap_to_leader_s per lap using valid cumulative times only."""
+    """Compute gap_to_leader_s per lap without rebasing onto P2+ when P1 is invalid."""
+    laps_with_p1: set[int] = {
+        rec["lap_number"] for rec in lap_records if rec["position"] == 1
+    }
     leader_cum_by_lap: dict[int, int] = {}
+
     for rec in lap_records:
         lap_num = rec["lap_number"]
         cum_ms = cum_time_by_driver_lap.get((rec["driver_id"], lap_num))
@@ -560,8 +663,9 @@ def _populate_gaps(
             continue
         if rec["position"] == 1:
             leader_cum_by_lap[lap_num] = cum_ms
-        elif lap_num not in leader_cum_by_lap or cum_ms < leader_cum_by_lap[lap_num]:
-            leader_cum_by_lap[lap_num] = cum_ms
+        elif lap_num not in laps_with_p1:
+            if lap_num not in leader_cum_by_lap or cum_ms < leader_cum_by_lap[lap_num]:
+                leader_cum_by_lap[lap_num] = cum_ms
 
     for rec in lap_records:
         lap_num = rec["lap_number"]
@@ -569,6 +673,18 @@ def _populate_gaps(
         driver_ms = cum_time_by_driver_lap.get((rec["driver_id"], lap_num))
         if leader_ms is not None and driver_ms is not None:
             rec["gap_to_leader_s"] = round((driver_ms - leader_ms) / 1000.0, 3)
+
+
+def _resolve_race_start_ts(
+    race_meta: dict[str, Any], openf1_session: dict[str, Any] | None
+) -> datetime | None:
+    if openf1_session:
+        ts = parse_iso_timestamp(openf1_session.get("date_start"))
+        if ts is not None:
+            return ts
+    if race_meta.get("time"):
+        return parse_iso_timestamp(f"{race_meta['date']}T{race_meta['time']}")
+    return None
 
 
 def clean_race_data(
@@ -588,15 +704,8 @@ def clean_race_data(
     race_id = make_race_id(season, round_num)
     jolpica_results = race_meta.get("Results", [])
     drivers, results = _clean_results(race_id, jolpica_results)
+    race_start_ts = _resolve_race_start_ts(race_meta, openf1_session)
 
-    race_date = date.fromisoformat(race_meta["date"])
-    race_start_ts = (
-        parse_iso_timestamp(openf1_session.get("date_start")) if openf1_session else None
-    )
-    if race_start_ts is None and race_meta.get("time"):
-        race_start_ts = parse_iso_timestamp(f"{race_meta['date']}T{race_meta['time']}")
-
-    driver_num_map = build_driver_number_map(jolpica_results, openf1_drivers or [])
     pit_in_set = {
         (str(p["driverId"]), int(p["lap"]))
         for p in jolpica_pitstops
@@ -605,16 +714,14 @@ def clean_race_data(
     openf1_lap_map, stints_by_driver = _index_openf1_data(
         openf1_laps or [], openf1_stints or []
     )
-    snapshots = _build_track_status_intervals(openf1_race_control or [])
-
     lap_records, cum_times, leader_end_by_lap, max_lap_num = _clean_laps(
         race_id=race_id,
         jolpica_laps=jolpica_laps,
         pit_in_set=pit_in_set,
-        driver_num_map=driver_num_map,
+        driver_num_map=build_driver_number_map(jolpica_results, openf1_drivers or []),
         openf1_lap_map=openf1_lap_map,
         stints_by_driver=stints_by_driver,
-        snapshots=snapshots,
+        snapshots=_build_track_status_intervals(openf1_race_control or []),
         race_start_ts=race_start_ts,
     )
     _populate_gaps(lap_records, cum_times)
@@ -625,7 +732,7 @@ def clean_race_data(
         "round": round_num,
         "name": str(race_meta.get("raceName", f"Round {round_num}")),
         "circuit": str(race_meta.get("Circuit", {}).get("circuitName", "Unknown")),
-        "date": race_date,
+        "date": date.fromisoformat(race_meta["date"]),
         "race_start_ts": race_start_ts,
         "total_laps": max_lap_num if max_lap_num > 0 else None,
     }
