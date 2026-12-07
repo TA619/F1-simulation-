@@ -1,0 +1,104 @@
+"""Database connection, initialization, and idempotent upsert helpers."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from ingestion.models import Base
+
+DEFAULT_DATABASE_URL = "postgresql+psycopg2://f1user:f1localdev@localhost:5432/f1_insights"
+_REPO_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+
+def _load_dotenv_database_url() -> str | None:
+    """Read DATABASE_URL from the repository .env file if present."""
+    if not _REPO_ENV_PATH.exists():
+        return None
+    for raw_line in _REPO_ENV_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == "DATABASE_URL":
+            return value.strip().strip('"').strip("'")
+    return None
+
+
+def get_database_url() -> str:
+    """Resolve the database URL from environment variables or .env fallback."""
+    return os.getenv("DATABASE_URL") or _load_dotenv_database_url() or DEFAULT_DATABASE_URL
+
+
+def create_db_engine(database_url: str | None = None) -> Engine:
+    """Create a SQLAlchemy engine for the configured database."""
+    url = database_url or get_database_url()
+    return create_engine(url, pool_pre_ping=True)
+
+
+def init_db(engine: Engine) -> None:
+    """Create all database tables if they do not already exist."""
+    Base.metadata.create_all(bind=engine)
+
+
+@contextmanager
+def get_session(engine: Engine) -> Iterator[Session]:
+    """Provide a transactional SQLAlchemy session scope."""
+    session = Session(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def upsert_rows(
+    session: Session,
+    model: type[Base],
+    rows: list[dict[str, Any]],
+    conflict_columns: list[str],
+    chunk_size: int = 250,
+) -> int:
+    """Idempotently upsert rows into PostgreSQL or SQLite.
+
+    Returns the number of processed rows.
+    """
+    if not rows:
+        return 0
+
+    bind = session.get_bind()
+    dialect_name = bind.dialect.name
+    if dialect_name == "postgresql":
+        insert_fn = pg_insert
+    elif dialect_name == "sqlite":
+        insert_fn = sqlite_insert
+    else:
+        raise ValueError(f"Unsupported database dialect for upsert: {dialect_name}")
+
+    table = model.__table__
+    update_cols = [col.name for col in table.columns if col.name not in conflict_columns]
+    if not update_cols:
+        raise ValueError(f"Model {table.name} has no non-key columns to update")
+
+    for start in range(0, len(rows), chunk_size):
+        batch = rows[start : start + chunk_size]
+        stmt = insert_fn(table).values(batch)
+        set_mapping = {col: getattr(stmt.excluded, col) for col in update_cols}
+        stmt = stmt.on_conflict_do_update(
+            index_elements=conflict_columns,
+            set_=set_mapping,
+        )
+        session.execute(stmt)
+
+    return len(rows)
