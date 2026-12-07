@@ -93,36 +93,24 @@ def _fetch_openf1_bundle(
 
     session_key = int(of1_session["session_key"])
     logger.info("Matched OpenF1 session_key=%d", session_key)
-    return {
-        "openf1_session": of1_session,
-        "openf1_drivers": _safe_openf1_call(
-            lambda: o_client.get_drivers(session_key, force_refresh=force_refresh),
-            "drivers",
+    endpoints = (
+        ("openf1_drivers", "drivers", o_client.get_drivers),
+        ("openf1_laps", "laps", o_client.get_laps),
+        ("openf1_stints", "stints", o_client.get_stints),
+        ("openf1_weather", "weather", o_client.get_weather),
+    )
+    bundle: dict[str, Any] = {"openf1_session": of1_session}
+    for key, label, getter in endpoints:
+        bundle[key] = _safe_openf1_call(
+            lambda g=getter: g(session_key, force_refresh=force_refresh),
+            label,
             season,
             round_num,
-        ),
-        "openf1_laps": _safe_openf1_call(
-            lambda: o_client.get_laps(session_key, force_refresh=force_refresh),
-            "laps",
-            season,
-            round_num,
-        ),
-        "openf1_stints": _safe_openf1_call(
-            lambda: o_client.get_stints(session_key, force_refresh=force_refresh),
-            "stints",
-            season,
-            round_num,
-        ),
-        "openf1_weather": _safe_openf1_call(
-            lambda: o_client.get_weather(session_key, force_refresh=force_refresh),
-            "weather",
-            season,
-            round_num,
-        ),
-        "openf1_race_control": o_client.get_race_control(
-            session_key, force_refresh=force_refresh
-        ),
-    }
+        )
+    bundle["openf1_race_control"] = o_client.get_race_control(
+        session_key, force_refresh=force_refresh
+    )
+    return bundle
 
 
 def load_race(
