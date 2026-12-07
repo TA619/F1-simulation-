@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -20,25 +21,39 @@ logger = logging.getLogger(__name__)
 JOLPICA_BASE_URL = "https://api.jolpi.ca/ergast/f1"
 OPENF1_BASE_URL = "https://api.openf1.org/v1"
 DEFAULT_CACHE_DIR = Path("data/raw")
+MAX_RETRY_AFTER_S = 300.0
+
+
+def _parse_retry_after(response: httpx.Response | None) -> float | None:
+    """Parse numeric or HTTP-date Retry-After header into seconds."""
+    if response is None:
+        return None
+    raw_header = response.headers.get("Retry-After")
+    if not raw_header:
+        return None
+
+    stripped = raw_header.strip()
+    try:
+        return min(MAX_RETRY_AFTER_S, max(0.0, float(stripped)))
+    except ValueError:
+        pass
+
+    try:
+        target_dt = parsedate_to_datetime(stripped)
+    except (TypeError, ValueError):
+        return None
+
+    if target_dt.tzinfo is None:
+        target_dt = target_dt.replace(tzinfo=UTC)
+    delta = (target_dt - datetime.now(UTC)).total_seconds()
+    return min(MAX_RETRY_AFTER_S, max(0.0, delta))
 
 
 def _compute_retry_delay(response: httpx.Response | None, attempt: int) -> float:
-    """Compute retry delay from Retry-After header (seconds or HTTP-date) or backoff."""
-    if response is not None:
-        raw_header = response.headers.get("Retry-After")
-        if raw_header:
-            stripped = raw_header.strip()
-            try:
-                return max(0.0, float(stripped))
-            except ValueError:
-                try:
-                    target_dt = parsedate_to_datetime(stripped)
-                    if target_dt.tzinfo is None:
-                        target_dt = target_dt.replace(tzinfo=UTC)
-                    delta = (target_dt - datetime.now(UTC)).total_seconds()
-                    return max(0.0, delta)
-                except (TypeError, ValueError):
-                    pass
+    """Compute retry delay from Retry-After header or jittered exponential backoff."""
+    header_delay = _parse_retry_after(response)
+    if header_delay is not None:
+        return header_delay
     base = min(2.0**attempt, 60.0)
     return base + random.uniform(0.0, 0.25 * base)
 
@@ -46,7 +61,7 @@ def _compute_retry_delay(response: httpx.Response | None, attempt: int) -> float
 def _atomic_write_json(cache_path: Path, payload: Any) -> None:
     """Atomically write JSON payload to cache_path."""
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.with_suffix(f".tmp.{os.getpid()}")
+    tmp_path = cache_path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     tmp_path.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(tmp_path, cache_path)
 
@@ -68,7 +83,7 @@ class BaseCachedClient:
         self.max_retries = max_retries
         self._last_request_ts = 0.0
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(timeout=30.0)
+        self._client = http_client or httpx.Client(timeout=30.0, follow_redirects=True)
 
     def __enter__(self) -> BaseCachedClient:
         return self
@@ -125,12 +140,12 @@ class BaseCachedClient:
 
                 response.raise_for_status()
                 return response.json()
-            except httpx.TransportError as exc:
+            except (httpx.TransportError, json.JSONDecodeError) as exc:
                 if attempt == self.max_retries:
                     raise
                 delay = _compute_retry_delay(None, attempt)
                 logger.warning(
-                    "Transport error for %s (%s); retrying in %.1fs (%d/%d)",
+                    "Transient error for %s (%s); retrying in %.1fs (%d/%d)",
                     url,
                     exc,
                     delay,
@@ -191,7 +206,7 @@ class JolpicaClient(BaseCachedClient):
                 force_refresh=force_refresh,
             )
             mr_data = data.get("MRData", {})
-            total = int(mr_data.get("total", 0))
+            total = int(mr_data.get("total") or 0)
             page_limit = max(1, int(mr_data.get("limit") or limit))
             races = mr_data.get("RaceTable", {}).get("Races", [])
             if races:
@@ -280,14 +295,35 @@ class OpenF1Client(BaseCachedClient):
             http_client=http_client,
         )
 
+    def _get_list(
+        self,
+        endpoint: str,
+        cache_key: str,
+        params: dict[str, Any],
+        force_refresh: bool,
+        allow_404: bool = False,
+    ) -> list[dict[str, Any]]:
+        payload = self._get_json(
+            endpoint,
+            cache_key=cache_key,
+            params=params,
+            force_refresh=force_refresh,
+            allow_404=allow_404,
+        )
+        if not isinstance(payload, list):
+            raise ValueError(
+                f"Expected list payload from OpenF1 {endpoint}, got {type(payload).__name__}"
+            )
+        return payload
+
     def _get_session_data(
         self,
         endpoint: str,
         session_key: int,
         force_refresh: bool = False,
-        allow_404: bool = True,
+        allow_404: bool = False,
     ) -> list[dict[str, Any]]:
-        return self._get_json(
+        return self._get_list(
             endpoint,
             cache_key=f"session_{session_key}/{endpoint}",
             params={"session_key": session_key},
@@ -299,12 +335,12 @@ class OpenF1Client(BaseCachedClient):
         self, season: int, force_refresh: bool = False
     ) -> list[dict[str, Any]]:
         """Fetch all Race sessions for a given season."""
-        return self._get_json(
+        return self._get_list(
             "sessions",
             cache_key=f"{season}/sessions_race",
             params={"year": season, "session_name": "Race"},
             force_refresh=force_refresh,
-            allow_404=True,
+            allow_404=False,
         )
 
     def get_drivers(
@@ -335,4 +371,6 @@ class OpenF1Client(BaseCachedClient):
         self, session_key: int, force_refresh: bool = False
     ) -> list[dict[str, Any]]:
         """Fetch race control messages (SC/VSC/flags) for a session."""
-        return self._get_session_data("race_control", session_key, force_refresh)
+        return self._get_session_data(
+            "race_control", session_key, force_refresh, allow_404=True
+        )
