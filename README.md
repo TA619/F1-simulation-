@@ -41,7 +41,7 @@ All training and inference pipelines (`features/engineering.py`, `features/build
 - [x] Phase 1: Data exploration
 - [x] Phase 2: Database & ingestion pipeline (code & unit tests; live Postgres backfill pending local Docker run)
 - [x] Phase 3: Feature engineering
-- [ ] Phase 4: Modeling & evaluation
+- [x] Phase 4: Modeling & evaluation (code & tests; full 2023–2025 training pending local DB backfill)
 - [ ] Phase 5: Backend API & Redis caching
 - [ ] Phase 6: React replay dashboard
 - [ ] Phase 7: Dockerization, CI & deployment
