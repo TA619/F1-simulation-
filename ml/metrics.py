@@ -68,8 +68,34 @@ def compute_calibration_curve(
     }
 
 
+def _infer_race_length(race_df: pd.DataFrame) -> int | None:
+    """Recover scheduled race length from causal features when present."""
+    if {"lap", "laps_remaining"}.issubset(race_df.columns):
+        valid = race_df.loc[
+            race_df["lap"].notna() & race_df["laps_remaining"].notna(),
+            ["lap", "laps_remaining"],
+        ]
+        if not valid.empty:
+            inferred = (valid["lap"].astype(float) + valid["laps_remaining"].astype(float)).max()
+            if pd.notna(inferred) and inferred >= 1:
+                return int(round(float(inferred)))
+
+    if {"lap", "race_progress"}.issubset(race_df.columns):
+        valid = race_df.loc[
+            race_df["lap"].notna() & (race_df["lap"] > 0) & (race_df["race_progress"] > 0),
+            ["lap", "race_progress"],
+        ]
+        if not valid.empty:
+            latest = valid.sort_values("lap").iloc[-1]
+            inferred = float(latest["lap"]) / float(latest["race_progress"])
+            if inferred >= 1:
+                return int(round(inferred))
+
+    return None
+
+
 def _select_checkpoint_rows(df: pd.DataFrame, pct: float | None) -> pd.DataFrame:
-    """Select one snapshot lap per race matching lap 1 or closest to pct * max_lap."""
+    """Select one snapshot lap per race matching lap 1 or closest to pct * race_length."""
     if df.empty:
         return df
 
@@ -83,7 +109,11 @@ def _select_checkpoint_rows(df: pd.DataFrame, pct: float | None) -> pd.DataFrame
                 continue
             target_lap = 1
         else:
-            desired = max(1, round(pct * max(avail_laps)))
+            race_length = _infer_race_length(race_df)
+            total_laps = race_length if race_length is not None else max(avail_laps)
+            desired = max(1, round(pct * total_laps))
+            if race_length is not None and desired > max(avail_laps):
+                continue
             target_lap = min(avail_laps, key=lambda lap_n: (abs(lap_n - desired), lap_n))
         selected_parts.append(race_df[race_df["lap"] == target_lap])
 

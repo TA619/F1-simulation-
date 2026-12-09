@@ -141,6 +141,36 @@ def test_baselines_metrics_and_error_analysis() -> None:
     no_lap1_report = evaluate_predictions(no_lap1_df)
     assert no_lap1_report["checkpoints"]["lap_1"]["top1_accuracy"] == 0.0
 
+    # Partial-race prefix (laps 1..20 of a 70-lap race): pct_25 reaches lap 18; 50/75/90 are omitted
+    prefix_rows = [
+        {
+            "race_id": "2024_99",
+            "driver_id": "ver" if pos == 1 else "lec",
+            "lap": lap_num,
+            "laps_remaining": 70 - lap_num,
+            "race_progress": round(lap_num / 70, 6),
+            "won_race": 1 if pos == 1 else 0,
+            "podium": 1,
+            # On lap 18 (~25.7%), ver has highest prob; on lap 5 (~25% of 20), lec is highest
+            "win_prob": (
+                0.8 if (lap_num == 18 and pos == 1) or (lap_num != 18 and pos == 2) else 0.2
+            ),
+            "podium_prob": 0.9,
+        }
+        for lap_num in range(1, 21)
+        for pos in (1, 2)
+    ]
+    prefix_df = pd.DataFrame(prefix_rows)
+    prefix_report = evaluate_predictions(prefix_df)
+    assert prefix_report["checkpoints"]["pct_25"]["top1_accuracy"] == 1.0
+    for unreached in ("pct_50", "pct_75", "pct_90"):
+        assert prefix_report["checkpoints"][unreached]["top1_accuracy"] == 0.0
+
+    # Same prefix when only race_progress is retained (laps_remaining missing)
+    progress_only = prefix_df.drop(columns=["laps_remaining"])
+    assert evaluate_predictions(progress_only)["checkpoints"]["pct_25"]["top1_accuracy"] == 1.0
+    assert evaluate_predictions(progress_only)["checkpoints"]["pct_90"]["top1_accuracy"] == 0.0
+
 
 def test_train_and_evaluate_pipeline_and_joblib_roundtrip(tmp_path: Path) -> None:
     """Verify grouped CV training, artifact saving, schema checks, and val/test gating."""
@@ -183,3 +213,8 @@ def test_train_and_evaluate_pipeline_and_joblib_roundtrip(tmp_path: Path) -> Non
     assert "test" in test_metrics
     save_models(loaded, tmp_path / "copy.joblib")
     assert load_models(tmp_path / "copy.joblib").feature_columns == FEATURE_COLUMNS
+
+    # Re-running with save_plots=False removes stale plot and leaves no temp artifacts
+    train_and_evaluate(df, artifacts_dir=tmp_path, tune=False, save_plots=False)
+    assert not (tmp_path / "checkpoint_comparison.png").exists()
+    assert not list(tmp_path.glob("*.tmp.*"))
