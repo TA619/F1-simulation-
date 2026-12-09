@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+SUPPORTED_SEASONS = frozenset({2023, 2024, 2025})
+
 
 @dataclass(frozen=True)
 class DatasetSplits:
@@ -39,9 +41,15 @@ def split_by_chronology(df: pd.DataFrame) -> DatasetSplits:
         return DatasetSplits(train=df.copy(), val=df.copy(), test=df.copy())
 
     seasons, rounds = _extract_season_round(df)
-    train_mask = (seasons <= 2023) | ((seasons == 2024) & (rounds <= 16))
+    unsupported = sorted(set(seasons.unique()) - SUPPORTED_SEASONS)
+    if unsupported:
+        raise ValueError(
+            f"Unsupported seasons {unsupported}; ADR-005 restricts corpus to 2023-2025"
+        )
+
+    train_mask = (seasons == 2023) | ((seasons == 2024) & (rounds <= 16))
     val_mask = (seasons == 2024) & (rounds >= 17)
-    test_mask = seasons >= 2025
+    test_mask = seasons == 2025
 
     train_df = df.loc[train_mask].copy().reset_index(drop=True)
     val_df = df.loc[val_mask].copy().reset_index(drop=True)

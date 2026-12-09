@@ -79,7 +79,9 @@ def _select_checkpoint_rows(df: pd.DataFrame, pct: float | None) -> pd.DataFrame
         if not avail_laps:
             continue
         if pct is None:
-            target_lap = avail_laps[0]
+            if 1 not in avail_laps:
+                continue
+            target_lap = 1
         else:
             desired = max(1, round(pct * max(avail_laps)))
             target_lap = min(avail_laps, key=lambda lap_n: (abs(lap_n - desired), lap_n))

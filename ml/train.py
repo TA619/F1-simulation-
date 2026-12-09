@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -128,13 +130,25 @@ def train_and_evaluate(
         metrics["test"] = _evaluate_split(splits.test, bundle, baseline_a, baseline_b)
 
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    save_models(bundle, artifacts_dir / "models.joblib")
-    (artifacts_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    plot_path = artifacts_dir / "checkpoint_comparison.png"
+    plot_path.unlink(missing_ok=True)
+
+    tmp_suffix = f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    tmp_model = (artifacts_dir / "models.joblib").with_suffix(tmp_suffix)
+    tmp_metrics = (artifacts_dir / "metrics.json").with_suffix(tmp_suffix)
+    try:
+        save_models(bundle, tmp_model)
+        tmp_metrics.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        os.replace(tmp_model, artifacts_dir / "models.joblib")
+        os.replace(tmp_metrics, artifacts_dir / "metrics.json")
+    finally:
+        tmp_model.unlink(missing_ok=True)
+        tmp_metrics.unlink(missing_ok=True)
 
     if save_plots:
         plot_split = metrics.get("test") if evaluate_test else metrics["validation"]
         if isinstance(plot_split, dict):
-            _save_checkpoint_plot(plot_split, artifacts_dir / "checkpoint_comparison.png")
+            _save_checkpoint_plot(plot_split, plot_path)
 
     return metrics
 

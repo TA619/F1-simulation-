@@ -63,10 +63,8 @@ def normalize_lap_probabilities(
 
     score_arr = np.asarray(scores, dtype="float64")
     out = np.zeros(len(df), dtype="float64")
-    pos_index = pd.Series(np.arange(len(df)), index=df.index)
 
-    for _, group_idx in df.groupby(["race_id", "lap"], sort=False).groups.items():
-        positions = pos_index.loc[group_idx].to_numpy()
+    for positions in df.groupby(["race_id", "lap"], sort=False).indices.values():
         out[positions] = _project_capped_sum(score_arr[positions], target_sum=target_sum)
 
     return out
