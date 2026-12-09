@@ -218,3 +218,12 @@ def test_train_and_evaluate_pipeline_and_joblib_roundtrip(tmp_path: Path) -> Non
     train_and_evaluate(df, artifacts_dir=tmp_path, tune=False, save_plots=False)
     assert not (tmp_path / "checkpoint_comparison.png").exists()
     assert not list(tmp_path.glob("*.tmp.*"))
+
+    # Empty validation split with save_plots=True succeeds and clears any stale plot
+    (tmp_path / "checkpoint_comparison.png").write_bytes(b"stale")
+    train_only_df = df[df["race_id"].str.startswith("2023_")].copy()
+    empty_val_metrics = train_and_evaluate(
+        train_only_df, artifacts_dir=tmp_path, tune=False, save_plots=True
+    )
+    assert empty_val_metrics["splits"]["val_rows"] == 0
+    assert not (tmp_path / "checkpoint_comparison.png").exists()

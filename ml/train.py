@@ -60,10 +60,10 @@ def _evaluate_split(
     }
 
 
-def _save_checkpoint_plot(split_metrics: dict[str, Any], output_path: Path) -> None:
-    """Plot Top-1 win accuracy across race checkpoints for model vs baselines."""
+def _save_checkpoint_plot(split_metrics: dict[str, Any], output_path: Path) -> bool:
+    """Plot Top-1 win accuracy across race checkpoints; return True if a file was written."""
     if "model" not in split_metrics or not split_metrics["model"].get("checkpoints"):
-        return
+        return False
 
     import matplotlib
 
@@ -91,6 +91,7 @@ def _save_checkpoint_plot(split_metrics: dict[str, Any], output_path: Path) -> N
     fig.tight_layout()
     fig.savefig(output_path, dpi=150)
     plt.close(fig)
+    return True
 
 
 def train_and_evaluate(
@@ -143,8 +144,7 @@ def train_and_evaluate(
         if save_plots:
             plot_split = metrics.get("test") if evaluate_test else metrics["validation"]
             if isinstance(plot_split, dict):
-                _save_checkpoint_plot(plot_split, tmp_plot)
-                wrote_plot = True
+                wrote_plot = _save_checkpoint_plot(plot_split, tmp_plot)
 
         os.replace(tmp_model, artifacts_dir / "models.joblib")
         os.replace(tmp_metrics, artifacts_dir / "metrics.json")
