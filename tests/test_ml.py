@@ -85,6 +85,8 @@ def test_chronological_splits_and_race_id_parsing() -> None:
     assert parse_race_id("2024_08") == (2024, 8)
     with pytest.raises(ValueError, match="Invalid race_id"):
         parse_race_id("bad_id")
+    with pytest.raises(ValueError, match="Unsupported seasons"):
+        split_by_chronology(pd.DataFrame([{"race_id": "2022_01", "lap": 1}]))
 
 
 def test_per_lap_probability_normalization_and_water_filling() -> None:
@@ -97,7 +99,8 @@ def test_per_lap_probability_normalization_and_water_filling() -> None:
             {"race_id": "2024_01", "lap": 1, "driver_id": "d"},
             {"race_id": "2024_01", "lap": 2, "driver_id": "a"},
             {"race_id": "2024_01", "lap": 2, "driver_id": "b"},
-        ]
+        ],
+        index=[0, 1, 2, 3, 0, 1],
     )
     win_probs = normalize_lap_probabilities(df, np.array([0.8, 0.2, 0.0, 0.0, 0.0, 0.0]), 1.0)
     assert np.isclose(win_probs[:4].sum(), 1.0)
@@ -133,6 +136,10 @@ def test_baselines_metrics_and_error_analysis() -> None:
     errors = analyze_race_errors(eval_df, "win_prob", top_k=2)
     assert errors[0]["race_id"] == "2024_24"
     assert errors[0]["rain_laps"] == 5
+
+    no_lap1_df = eval_df[eval_df["lap"] >= 2].copy()
+    no_lap1_report = evaluate_predictions(no_lap1_df)
+    assert no_lap1_report["checkpoints"]["lap_1"]["top1_accuracy"] == 0.0
 
 
 def test_train_and_evaluate_pipeline_and_joblib_roundtrip(tmp_path: Path) -> None:
