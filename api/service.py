@@ -209,6 +209,8 @@ def get_race_predictions(
     """Return cached or freshly inferred driver probabilities for race_id at lap N."""
     if lap < 1:
         raise InvalidLapError(f"lap must be >= 1, got {lap}")
+    if model_bundle is None:
+        raise ModelUnavailableError("Trained model artifact is not loaded")
 
     cache_key = prediction_cache_key(race_id, lap)
     cached = cache.get_json(cache_key)
@@ -230,9 +232,6 @@ def get_race_predictions(
         if max_observed is None or lap > int(max_observed):
             raise InvalidLapError(f"Lap {lap} has no telemetry for race {race_id}")
         meta_map = _load_driver_metadata(session, race_id)
-
-    if model_bundle is None:
-        raise ModelUnavailableError("Trained model artifact is not loaded")
 
     features_df = build_features(race_id, lap, engine=engine)
     if features_df.empty:
@@ -260,6 +259,9 @@ def get_race_timeline(
     model_bundle: RaceOutcomeModels | None,
 ) -> tuple[RaceTimelineResponse, bool]:
     """Compute or retrieve the full lap-by-lap probability timeline for a race."""
+    if model_bundle is None:
+        raise ModelUnavailableError("Trained model artifact is not loaded")
+
     tl_key = timeline_cache_key(race_id)
     cached = cache.get_json(tl_key)
     if cached is not None:
@@ -271,9 +273,6 @@ def get_race_timeline(
     with get_session(engine) as session:
         race = _get_race_or_raise(session, race_id)
         meta_map = _load_driver_metadata(session, race_id)
-
-    if model_bundle is None:
-        raise ModelUnavailableError("Trained model artifact is not loaded")
 
     features_df = build_race_features(race_id, engine=engine, include_targets=False)
     if features_df.empty:
@@ -355,6 +354,52 @@ def _summarize_stint_group(stint_index: int, rows: list[Lap]) -> StintSummary:
     )
 
 
+def _build_pit_stops(
+    ordered: list[Lap],
+    stint_groups: list[list[Lap]],
+    stints: list[StintSummary],
+) -> list[PitStopEvent]:
+    """Reconcile recorded pit-in flags with missing stint transitions."""
+    lap_to_stint_idx = {
+        int(row.lap_number): idx
+        for idx, group in enumerate(stint_groups)
+        for row in group
+    }
+    raw_stops: list[tuple[int, str | None, str | None]] = []
+    covered_transitions: set[int] = set()
+
+    for pit_row in ordered:
+        if not pit_row.is_pit_in:
+            continue
+        pit_lap = int(pit_row.lap_number)
+        stint_idx = lap_to_stint_idx[pit_lap]
+        covered_transitions.add(stint_idx)
+        before_c = stints[stint_idx].compound
+        after_c = stints[stint_idx + 1].compound if stint_idx + 1 < len(stints) else None
+        raw_stops.append((pit_lap, before_c, after_c))
+
+    for stint_idx in range(len(stints) - 1):
+        if stint_idx not in covered_transitions:
+            raw_stops.append(
+                (
+                    stints[stint_idx].end_lap,
+                    stints[stint_idx].compound,
+                    stints[stint_idx + 1].compound,
+                )
+            )
+
+    raw_stops.sort(key=lambda item: item[0])
+    return [
+        PitStopEvent(
+            lap=pit_lap,
+            stop_number=stop_num,
+            compound_before=before_c,
+            compound_after=after_c,
+        )
+        for stop_num, (pit_lap, before_c, after_c) in enumerate(raw_stops, start=1)
+    ]
+
+
 def _compute_driver_strategy(
     driver_id: str,
     driver_laps: list[Lap],
@@ -372,39 +417,7 @@ def _compute_driver_strategy(
     stints = [
         _summarize_stint_group(idx, group) for idx, group in enumerate(stint_groups, start=1)
     ]
-
-    pit_laps = [row for row in ordered if row.is_pit_in]
-    pit_stops: list[PitStopEvent] = []
-    if pit_laps:
-        lap_to_stint_idx = {
-            int(row.lap_number): idx
-            for idx, group in enumerate(stint_groups)
-            for row in group
-        }
-        for stop_num, pit_row in enumerate(pit_laps, start=1):
-            stint_idx = lap_to_stint_idx[int(pit_row.lap_number)]
-            before_c = stints[stint_idx].compound
-            after_c = stints[stint_idx + 1].compound if stint_idx + 1 < len(stints) else None
-            pit_stops.append(
-                PitStopEvent(
-                    lap=int(pit_row.lap_number),
-                    stop_number=stop_num,
-                    compound_before=before_c,
-                    compound_after=after_c,
-                )
-            )
-    elif len(stints) > 1:
-        for stop_num, (prev_stint, next_stint) in enumerate(
-            zip(stints, stints[1:], strict=False), start=1
-        ):
-            pit_stops.append(
-                PitStopEvent(
-                    lap=prev_stint.end_lap,
-                    stop_number=stop_num,
-                    compound_before=prev_stint.compound,
-                    compound_after=next_stint.compound,
-                )
-            )
+    pit_stops = _build_pit_stops(ordered, stint_groups, stints)
 
     return DriverStrategy(
         driver_id=driver_id,

@@ -392,11 +392,73 @@ def test_missing_model_and_redis_outage_degrade_gracefully(
         assert resp.status_code == 200
         assert resp.headers["X-Cache"] == "MISS"
 
+    # Case 3: Warm cache must still return 503 when model_bundle is None
+    warm_redis = FakeRedis()
+    app_warm = create_app(engine=engine, cache=PredictionCache(warm_redis), model_bundle=bundle)
+    with TestClient(app_warm) as client:
+        assert client.get("/races/2024_17/predictions?lap=1").status_code == 200
+        assert client.get("/races/2024_17/timeline").status_code == 200
+
+    app_warm_no_model = create_app(
+        engine=engine, cache=PredictionCache(warm_redis), model_bundle=None
+    )
+    with TestClient(app_warm_no_model) as client:
+        assert client.get("/races/2024_17/predictions?lap=1").status_code == 503
+        assert client.get("/races/2024_17/timeline").status_code == 503
+
+
+def test_invalid_utf8_cache_and_partial_pit_stop_reconciliation(
+    api_env: tuple[Any, FakeRedis, RaceOutcomeModels],
+) -> None:
+    """Verify invalid UTF-8 cache misses gracefully and missing pit-in flags reconcile."""
+    engine, fake_redis, bundle = api_env
+
+    # Invalid UTF-8 bytes or decode error on Redis get() fall back to None
+    class _BytesRedis(FakeRedis):
+        def get(self, name: str) -> Any:
+            return b"\xff\xfe"
+
+    class _RaiseUtf8Redis(FakeRedis):
+        def get(self, name: str) -> Any:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    assert PredictionCache(_BytesRedis()).get_json("2024_17:1") is None
+    assert PredictionCache(_RaiseUtf8Redis()).get_json("2024_17:1") is None
+
+    # Update 'ham' in 2024_17 to 3 stints (SOFT 1-2, MEDIUM 3-4, HARD 5-6) with only lap 4 flagged
+    with Session(engine) as session:
+        ham_laps = (
+            session.query(Lap)
+            .filter(Lap.race_id == "2024_17", Lap.driver_id == "ham")
+            .order_by(Lap.lap_number)
+            .all()
+        )
+        for row in ham_laps:
+            if row.lap_number <= 2:
+                row.stint, row.compound, row.is_pit_in = 1, "SOFT", False
+            elif row.lap_number <= 4:
+                row.stint, row.compound, row.is_pit_in = 2, "MEDIUM", (row.lap_number == 4)
+            else:
+                row.stint, row.compound, row.is_pit_in = 3, "HARD", False
+        session.commit()
+
+    app = create_app(engine=engine, cache=PredictionCache(fake_redis), model_bundle=bundle)
+    with TestClient(app) as client:
+        strat = client.get("/races/2024_17/strategy").json()
+        ham = next(d for d in strat["drivers"] if d["driver_id"] == "ham")
+        assert len(ham["stints"]) == 3
+        assert ham["total_stops"] == 2
+        assert [p["lap"] for p in ham["pit_stops"]] == [2, 4]
+        assert ham["pit_stops"][0]["compound_before"] == "SOFT"
+        assert ham["pit_stops"][0]["compound_after"] == "MEDIUM"
+        assert ham["pit_stops"][1]["compound_before"] == "MEDIUM"
+        assert ham["pit_stops"][1]["compound_after"] == "HARD"
+
 
 def test_benchmark_runner_and_latency_summary(
     api_env: tuple[Any, FakeRedis, RaceOutcomeModels],
 ) -> None:
-    """Verify cold vs. cached benchmark summary stats and 100% warm cache hit rate."""
+    """Verify cold vs. cached benchmark summary stats and strict MISS/HIT guards."""
     engine, fake_redis, bundle = api_env
     summary = summarize_latencies([10.0, 20.0, 30.0, 40.0])
     assert summary["count"] == 4.0
@@ -416,3 +478,11 @@ def test_benchmark_runner_and_latency_summary(
         assert report["cached"]["count"] == 10.0
         assert report["cold_cache_statuses"] == ["MISS", "MISS", "MISS"]
         assert report["cached_hit_rate"] == 1.0
+
+        with pytest.raises(RuntimeError, match="non-MISS"):
+            run_benchmark(client, race_id="2024_17", cold_laps=[1, 2], cached_iterations=3)
+
+    app_no_cache = create_app(engine=engine, cache=None, model_bundle=bundle)
+    with TestClient(app_no_cache) as client:
+        with pytest.raises(RuntimeError, match="non-HIT"):
+            run_benchmark(client, race_id="2024_17", cold_laps=[1], cached_iterations=2)

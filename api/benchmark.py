@@ -67,10 +67,18 @@ def run_benchmark(
 
     cold_paths = [f"/races/{race_id}/predictions?lap={lap}" for lap in cold_laps]
     cold_latencies, cold_headers = _time_get_requests(client, cold_paths)
+    if any(header != "MISS" for header in cold_headers):
+        raise RuntimeError(
+            "Cold benchmark samples included non-MISS responses; clear cache before running."
+        )
 
     target_lap = cached_lap if cached_lap is not None else cold_laps[0]
     warm_path = f"/races/{race_id}/predictions?lap={target_lap}"
     warm_latencies, warm_headers = _time_get_requests(client, [warm_path] * cached_iterations)
+    if any(header != "HIT" for header in warm_headers):
+        raise RuntimeError(
+            "Cached benchmark samples included non-HIT responses; verify cache connectivity."
+        )
 
     cold_summary = summarize_latencies(cold_latencies)
     warm_summary = summarize_latencies(warm_latencies)

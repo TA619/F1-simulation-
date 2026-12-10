@@ -70,16 +70,16 @@ class PredictionCache:
             return None
         try:
             raw = self._client.get(key)
-        except RedisError as exc:
+        except (RedisError, UnicodeDecodeError) as exc:
             logger.warning("Redis GET failed for key %s: %s", key, exc)
             return None
         if raw is None:
             return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
         try:
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
             loaded = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (UnicodeDecodeError, TypeError, ValueError) as exc:
             logger.warning("Corrupt JSON cached under key %s: %s", key, exc)
             return None
         return loaded if isinstance(loaded, dict) else None
