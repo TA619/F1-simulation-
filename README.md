@@ -43,5 +43,5 @@ All training and inference pipelines (`features/engineering.py`, `features/build
 - [x] Phase 3: Feature engineering
 - [x] Phase 4: Modeling & evaluation (code & tests; full 2023–2025 training pending local DB backfill)
 - [x] Phase 5: Backend API & Redis caching (endpoints, schemas, caching, tests & benchmark; live DB/Redis benchmark pending local Docker run)
-- [ ] Phase 6: React replay dashboard
+- [x] Phase 6: React replay dashboard (Vite + TypeScript + Recharts timeline, replay controls, standings tower, strategy view & Vitest suite)
 - [ ] Phase 7: Dockerization, CI & deployment
