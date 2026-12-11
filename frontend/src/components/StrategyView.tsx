@@ -60,7 +60,8 @@ export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewPro
               <div className="stint-track">
                 {driver.stints.map((stint) => {
                   const compound = getCompoundMeta(stint.compound);
-                  const widthPct = Math.max(2, (stint.lap_count / raceLength) * 100);
+                  const spanLaps = Math.max(1, stint.end_lap - stint.start_lap + 1);
+                  const widthPct = Math.max(2, (spanLaps / raceLength) * 100);
                   const leftPct = Math.max(0, ((stint.start_lap - 1) / raceLength) * 100);
                   const showRange = widthPct >= 11;
                   return (

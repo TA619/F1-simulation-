@@ -35,7 +35,10 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
       if (typeof body.detail === "string" && body.detail.trim().length > 0) {
         detail = body.detail;
       }
-    } catch {
+    } catch (err: unknown) {
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
       // Non-JSON error body; keep status-based message
     }
     throw new ApiError(response.status, detail);

@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import App from "./App";
+import { fetchRaceTimeline } from "./api/client";
+import { StrategyView } from "./components/StrategyView";
 import type {
   RacesResponse,
   RaceStrategyResponse,
@@ -315,5 +317,126 @@ describe("F1 Live Race Win Probability Dashboard", () => {
 
     expect(await screen.findByText("Lap 1 / 20")).toBeInTheDocument();
     expect(screen.getByText(/Viewing bundled sample telemetry/)).toBeInTheDocument();
+  });
+
+  it("reloads telemetry on Retry connection even when the first race id stays identical", async () => {
+    let timelineAttempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/races")) {
+        return Promise.resolve(new Response(JSON.stringify(MOCK_RACES), { status: 200 }));
+      }
+      if (url.includes("/races/2024_17/timeline")) {
+        timelineAttempts += 1;
+        if (timelineAttempts === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: "Temporary telemetry failure" }), { status: 500 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeTimeline("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/races/2024_17/strategy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Temporary telemetry failure");
+    await user.click(screen.getByRole("button", { name: "Retry connection" }));
+
+    expect(await screen.findByText("Lap 1 / 3")).toBeInTheDocument();
+    expect(timelineAttempts).toBe(2);
+  });
+
+  it("clears telemetry loading state when switching back to sample mode mid-flight", async () => {
+    let failLive = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!failLive) {
+        return Promise.reject(new Error("Backend offline"));
+      }
+      if (url.endsWith("/races")) {
+        return Promise.reject(new Error("Catalog unavailable"));
+      }
+      return new Promise<Response>(() => {
+        // Intentionally pending telemetry request while user clicks Load sample replay
+      });
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Load sample replay" }));
+    expect(await screen.findByText("Lap 1 / 20")).toBeInTheDocument();
+
+    failLive = true;
+    await user.click(screen.getByRole("button", { name: "Connect live API" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Catalog unavailable");
+
+    await user.click(screen.getByRole("button", { name: "Load sample replay" }));
+    expect(await screen.findByText("Lap 1 / 20")).toBeInTheDocument();
+    expect(screen.queryByText("Loading race telemetry")).not.toBeInTheDocument();
+  });
+
+  it("rethrows fetch cancellation on error response bodies and sizes stint bars by lap span", async () => {
+    const controller = new AbortController();
+    const abortErr = new DOMException("The operation was aborted.", "AbortError");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: () => {
+        controller.abort();
+        return Promise.reject(abortErr);
+      },
+    } as unknown as Response);
+
+    await expect(fetchRaceTimeline("2024_17", controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+
+    render(
+      <StrategyView
+        totalLaps={5}
+        currentLap={3}
+        drivers={[
+          {
+            driver_id: "ver",
+            driver_code: "VER",
+            driver_name: "Max Verstappen",
+            constructor: "Red Bull",
+            total_stops: 0,
+            stints: [
+              {
+                stint: 1,
+                compound: "SOFT",
+                start_lap: 1,
+                end_lap: 5,
+                lap_count: 4,
+                tyre_age_start: 1,
+                tyre_age_end: 5,
+              },
+            ],
+            pit_stops: [],
+          },
+        ]}
+      />,
+    );
+
+    const stintBar = screen.getByTitle(/VER Stint 1: Soft \(L1–L5, 4 laps\)/);
+    expect(stintBar).toHaveStyle({ left: "0%", width: "100%" });
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { fetchRaceStrategy, fetchRaceTimeline, fetchRaces } from "./api/client";
 import { CurrentLapTable } from "./components/CurrentLapTable";
@@ -29,15 +29,18 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSampleMode, setIsSampleMode] = useState<boolean>(false);
   const [reloadTick, setReloadTick] = useState<number>(0);
+  const catalogRequestIdRef = useRef<number>(0);
+  const telemetryRequestIdRef = useRef<number>(0);
 
   const loadRaceCatalog = useCallback((signal: AbortSignal) => {
+    const requestId = ++catalogRequestIdRef.current;
     setIsLoadingRaces(true);
     setErrorMessage(null);
     setIsSampleMode(false);
 
     fetchRaces(null, signal)
       .then((res) => {
-        if (signal.aborted) {
+        if (signal.aborted || requestId !== catalogRequestIdRef.current) {
           return;
         }
         setAllRaces(res.races);
@@ -56,7 +59,11 @@ export function App() {
         setSelectedRaceId(firstRace.race_id);
       })
       .catch((err: unknown) => {
-        if (err instanceof Error && err.name === "AbortError") {
+        if (
+          signal.aborted ||
+          requestId !== catalogRequestIdRef.current ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
           return;
         }
         const message =
@@ -64,7 +71,7 @@ export function App() {
         setErrorMessage(message);
       })
       .finally(() => {
-        if (!signal.aborted) {
+        if (requestId === catalogRequestIdRef.current) {
           setIsLoadingRaces(false);
         }
       });
@@ -78,9 +85,11 @@ export function App() {
 
   useEffect(() => {
     if (!selectedRaceId || isSampleMode) {
+      setIsLoadingRaceData(false);
       return undefined;
     }
 
+    const requestId = ++telemetryRequestIdRef.current;
     const controller = new AbortController();
     setIsLoadingRaceData(true);
     setErrorMessage(null);
@@ -90,11 +99,19 @@ export function App() {
       fetchRaceStrategy(selectedRaceId, controller.signal),
     ])
       .then(([tlResp, stratResp]) => {
+        if (controller.signal.aborted || requestId !== telemetryRequestIdRef.current) {
+          return;
+        }
+        setErrorMessage(null);
         setTimeline(tlResp);
         setStrategy(stratResp);
       })
       .catch((err: unknown) => {
-        if (err instanceof Error && err.name === "AbortError") {
+        if (
+          controller.signal.aborted ||
+          requestId !== telemetryRequestIdRef.current ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
           return;
         }
         const message =
@@ -104,13 +121,13 @@ export function App() {
         setStrategy(null);
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (requestId === telemetryRequestIdRef.current) {
           setIsLoadingRaceData(false);
         }
       });
 
     return () => controller.abort();
-  }, [selectedRaceId, isSampleMode]);
+  }, [selectedRaceId, isSampleMode, reloadTick]);
 
   const laps = timeline?.laps ?? [];
   const replay = useRaceReplay(laps);
@@ -132,7 +149,11 @@ export function App() {
   }
 
   function activateSamplePreview(): void {
+    catalogRequestIdRef.current += 1;
+    telemetryRequestIdRef.current += 1;
     setIsSampleMode(true);
+    setIsLoadingRaces(false);
+    setIsLoadingRaceData(false);
     setErrorMessage(null);
     setAllRaces(SAMPLE_RACES);
     setSelectedSeason(SAMPLE_RACES[0].season);
