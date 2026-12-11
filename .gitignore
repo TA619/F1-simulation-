@@ -4,7 +4,7 @@ ECC/
 skills-lock.json
 
 # Raw data cache (Phase 0 / FastF1 cache)
-data/
+/data/
 
 # Python environments & caches
 .venv/
