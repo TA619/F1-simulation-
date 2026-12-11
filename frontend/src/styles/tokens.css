@@ -1,0 +1,55 @@
+:root {
+  --bg-canvas: #0d1117;
+  --bg-panel: #151b23;
+  --bg-subtle: #1c2430;
+  --border-hairline: #273140;
+  --text-primary: #f0f4f8;
+  --text-muted: #94a3b8;
+  --accent-signal: #ff2800;
+  --accent-signal-hover: #e02300;
+  --status-green: #22c55e;
+  --status-sc: #f5c518;
+  --status-vsc: #fb923c;
+  --status-rain: #38bdf8;
+  --font-sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+select,
+input {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-signal);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
