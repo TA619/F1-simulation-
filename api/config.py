@@ -18,11 +18,12 @@ DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
 _REPO_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 
-def _read_dotenv_value(key_name: str, env_path: Path = _REPO_ENV_PATH) -> str | None:
+def _read_dotenv_value(key_name: str, env_path: Path | None = None) -> str | None:
     """Read a single key from a local .env file if present."""
-    if not env_path.exists():
+    target = env_path or _REPO_ENV_PATH
+    if not target.exists():
         return None
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -33,9 +34,14 @@ def _read_dotenv_value(key_name: str, env_path: Path = _REPO_ENV_PATH) -> str | 
     return None
 
 
+def _get_config_value(key_name: str, env_path: Path | None = None) -> str | None:
+    """Resolve a setting from process environment variables or the repository .env file."""
+    return os.getenv(key_name) or _read_dotenv_value(key_name, env_path=env_path)
+
+
 def get_redis_url() -> str:
     """Resolve the Redis URL from environment variables, .env fallback, or local default."""
-    return os.getenv("REDIS_URL") or _read_dotenv_value("REDIS_URL") or DEFAULT_REDIS_URL
+    return _get_config_value("REDIS_URL") or DEFAULT_REDIS_URL
 
 
 def _parse_cors_origins(raw: str | None) -> tuple[str, ...]:
@@ -72,15 +78,15 @@ class ApiSettings:
 
 def get_settings() -> ApiSettings:
     """Load ApiSettings from environment variables and repository defaults."""
-    model_raw = os.getenv("MODEL_PATH") or str(DEFAULT_ARTIFACTS_DIR / "models.joblib")
+    model_raw = _get_config_value("MODEL_PATH") or str(DEFAULT_ARTIFACTS_DIR / "models.joblib")
     return ApiSettings(
         database_url=get_database_url(),
         redis_url=get_redis_url(),
         model_path=Path(model_raw),
         cache_ttl_seconds=_parse_positive_int(
-            os.getenv("CACHE_TTL_SECONDS"),
+            _get_config_value("CACHE_TTL_SECONDS"),
             DEFAULT_CACHE_TTL_SECONDS,
             "CACHE_TTL_SECONDS",
         ),
-        cors_origins=_parse_cors_origins(os.getenv("CORS_ORIGINS")),
+        cors_origins=_parse_cors_origins(_get_config_value("CORS_ORIGINS")),
     )

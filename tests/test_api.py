@@ -486,3 +486,61 @@ def test_benchmark_runner_and_latency_summary(
     with TestClient(app_no_cache) as client:
         with pytest.raises(RuntimeError, match="non-HIT"):
             run_benchmark(client, race_id="2024_17", cold_laps=[1], cached_iterations=2)
+
+
+def test_health_strict_db_outage_versioned_cache_and_dotenv(
+    api_env: tuple[Any, FakeRedis, RaceOutcomeModels],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify strict health, versioned cache isolation, race_id validation, and .env fallback."""
+    from dataclasses import replace
+
+    import api.config as api_config
+
+    engine, fake_redis, bundle = api_env
+
+    # 1. Strict health returns 503 when model_bundle is missing, and 503 when DB fails
+    app_no_model = create_app(engine=engine, cache=PredictionCache(fake_redis), model_bundle=None)
+    with TestClient(app_no_model) as client:
+        assert client.get("/health").status_code == 200
+        strict_resp = client.get("/health?strict=true")
+        assert strict_resp.status_code == 503
+        assert strict_resp.json()["status"] == "degraded"
+        assert client.get("/races/invalid$id/strategy").status_code == 422
+
+    dead_engine = create_engine("sqlite+pysqlite:///:memory:")
+    with TestClient(create_app(engine=dead_engine, cache=None, model_bundle=bundle)) as client:
+        # Empty SQLite responds to SELECT 1; simulate DB outage via monkeypatch.
+        monkeypatch.setattr("api.main.check_db_health", lambda _e: False)
+        assert client.get("/health").status_code == 503
+    dead_engine.dispose()
+    monkeypatch.undo()
+
+    # 2. Version bump misses prior model version cache
+    app_v1 = create_app(engine=engine, cache=PredictionCache(fake_redis), model_bundle=bundle)
+    with TestClient(app_v1) as client:
+        assert client.get("/races/2024_17/predictions?lap=1").headers["X-Cache"] == "MISS"
+        assert client.get("/races/2024_17/predictions?lap=1").headers["X-Cache"] == "HIT"
+
+    bundle_v2 = replace(bundle, version="0.2.0")
+    app_v2 = create_app(engine=engine, cache=PredictionCache(fake_redis), model_bundle=bundle_v2)
+    with TestClient(app_v2) as client:
+        assert client.get("/races/2024_17/predictions?lap=1").headers["X-Cache"] == "MISS"
+
+    # 3. Unified .env fallback for MODEL_PATH, CACHE_TTL_SECONDS, and CORS_ORIGINS
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MODEL_PATH=custom/model.joblib\n"
+        "CACHE_TTL_SECONDS=120\n"
+        "CORS_ORIGINS=https://example.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("MODEL_PATH", raising=False)
+    monkeypatch.delenv("CACHE_TTL_SECONDS", raising=False)
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.setattr(api_config, "_REPO_ENV_PATH", env_file)
+    loaded = api_config.get_settings()
+    assert str(loaded.model_path).replace("\\", "/") == "custom/model.joblib"
+    assert loaded.cache_ttl_seconds == 120
+    assert loaded.cors_origins == ("https://example.com",)

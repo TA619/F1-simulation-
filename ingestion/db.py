@@ -33,14 +33,24 @@ def _load_dotenv_database_url() -> str | None:
     return None
 
 
+def normalize_database_url(url: str) -> str:
+    """Normalize postgres:// and bare postgresql:// URLs for SQLAlchemy psycopg2."""
+    if url.startswith("postgres://"):
+        return f"postgresql+psycopg2://{url[len('postgres://'):]}"
+    if url.startswith("postgresql://"):
+        return f"postgresql+psycopg2://{url[len('postgresql://'):]}"
+    return url
+
+
 def get_database_url() -> str:
     """Resolve the database URL from environment variables or .env fallback."""
-    return os.getenv("DATABASE_URL") or _load_dotenv_database_url() or DEFAULT_DATABASE_URL
+    raw_url = os.getenv("DATABASE_URL") or _load_dotenv_database_url() or DEFAULT_DATABASE_URL
+    return normalize_database_url(raw_url)
 
 
 def create_db_engine(database_url: str | None = None) -> Engine:
     """Create a SQLAlchemy engine for the configured database."""
-    url = database_url or get_database_url()
+    url = normalize_database_url(database_url) if database_url else get_database_url()
     return create_engine(url, pool_pre_ping=True)
 
 

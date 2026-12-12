@@ -11,9 +11,11 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, Response, status
+from fastapi import Path as ApiPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.cache import PredictionCache, create_redis_client
 from api.config import ApiSettings, get_settings
@@ -34,11 +36,12 @@ from api.service import (
     get_race_timeline,
     list_races,
 )
-from ingestion.db import create_db_engine
+from ingestion.db import create_db_engine, init_db
 from ml import RaceOutcomeModels, load_models
 
 _UNSET: Any = object()
 _EXTRA_LOG_FIELDS = ("method", "path", "status_code", "duration_ms", "cache")
+RaceIdPath = Annotated[str, ApiPath(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")]
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -101,6 +104,11 @@ def create_app(
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         owns_engine = engine is _UNSET
         db_engine = create_db_engine(cfg.database_url) if owns_engine else engine
+        if owns_engine and db_engine is not None:
+            try:
+                init_db(db_engine)
+            except SQLAlchemyError as exc:
+                api_logger.warning("Skipping schema initialization at startup: %s", exc)
 
         owns_cache = cache is _UNSET
         if owns_cache:
@@ -153,7 +161,20 @@ def create_app(
     @app.middleware("http")
     async def timing_middleware(request: Request, call_next: Any) -> Response:
         start = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            api_logger.exception(
+                "request_failed",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": 500,
+                    "duration_ms": duration_ms,
+                },
+            )
+            raise
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         response.headers["X-Process-Time-Ms"] = f"{duration_ms:.2f}"
         api_logger.info(
@@ -186,18 +207,29 @@ def create_app(
         )
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
-    def health(db_engine: EngineDep, pred_cache: CacheDep, bundle: ModelDep) -> HealthResponse:
+    def health(
+        db_engine: EngineDep,
+        pred_cache: CacheDep,
+        bundle: ModelDep,
+        strict: bool = False,
+    ) -> HealthResponse | JSONResponse:
         db_ok = check_db_health(db_engine) if db_engine is not None else False
         redis_ok = pred_cache.ping() if pred_cache is not None else False
         model_loaded = bundle is not None
         overall = "ok" if (db_ok and model_loaded) else "degraded"
-        return HealthResponse(
+        payload = HealthResponse(
             status=overall,
             database="ok" if db_ok else "unavailable",
             redis="ok" if redis_ok else "unavailable",
             model_loaded=model_loaded,
             model_version=bundle.version if bundle is not None else None,
         )
+        if not db_ok or (strict and not model_loaded):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=payload.model_dump(mode="json"),
+            )
+        return payload
 
     @app.get("/races", response_model=RacesResponse, tags=["races"])
     def races(
@@ -208,7 +240,7 @@ def create_app(
 
     @app.get("/races/{race_id}/predictions", response_model=RacePredictionResponse, tags=["races"])
     def race_predictions(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,
@@ -227,7 +259,7 @@ def create_app(
 
     @app.get("/races/{race_id}/timeline", response_model=RaceTimelineResponse, tags=["races"])
     def race_timeline(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,
@@ -244,7 +276,7 @@ def create_app(
 
     @app.get("/races/{race_id}/strategy", response_model=RaceStrategyResponse, tags=["races"])
     def race_strategy(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,

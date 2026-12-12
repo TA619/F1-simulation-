@@ -14,14 +14,19 @@ from api.config import DEFAULT_CACHE_TTL_SECONDS
 logger = logging.getLogger(__name__)
 
 
-def prediction_cache_key(race_id: str, lap: int) -> str:
-    """Return canonical Redis key for single-lap race predictions (`race_id:lap`)."""
-    return f"{race_id}:{lap}"
+DEFAULT_MODEL_VERSION = "0.1.0"
 
 
-def timeline_cache_key(race_id: str) -> str:
+def prediction_cache_key(
+    race_id: str, lap: int, model_version: str = DEFAULT_MODEL_VERSION
+) -> str:
+    """Return canonical Redis key for single-lap race predictions (`version:race_id:lap`)."""
+    return f"{model_version}:{race_id}:{lap}"
+
+
+def timeline_cache_key(race_id: str, model_version: str = DEFAULT_MODEL_VERSION) -> str:
     """Return Redis key for a full-race prediction timeline."""
-    return f"timeline:{race_id}"
+    return f"timeline:{model_version}:{race_id}"
 
 
 def strategy_cache_key(race_id: str) -> str:
