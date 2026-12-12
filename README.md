@@ -39,9 +39,9 @@ All training and inference pipelines (`features/engineering.py`, `features/build
 
 - [x] Phase 0: Project setup & infrastructure config
 - [x] Phase 1: Data exploration
-- [x] Phase 2: Database & ingestion pipeline (code & unit tests; live Postgres backfill pending local Docker run)
+- [x] Phase 2: Database & ingestion pipeline (70 races / 77,617 laps backfilled into PostgreSQL for 2023–2025)
 - [x] Phase 3: Feature engineering
-- [x] Phase 4: Modeling & evaluation (code & tests; full 2023–2025 training pending local DB backfill)
-- [x] Phase 5: Backend API & Redis caching (endpoints, schemas, caching, tests & benchmark; live DB/Redis benchmark pending local Docker run)
+- [x] Phase 4: Modeling & evaluation (XGBoost win & podium models trained on 38 races, validated on 8, evaluated on 24 held-out 2025 races; `ml/artifacts/metrics.json`)
+- [x] Phase 5: Backend API & Redis caching (live FastAPI + Postgres + Redis benchmarked at 125.4 ms cold p50 vs 4.2 ms cached p50, 29.79x speedup)
 - [x] Phase 6: React replay dashboard (Vite + TypeScript + Recharts timeline, replay controls, standings tower, strategy view & Vitest suite)
 - [ ] Phase 7: Dockerization, CI & deployment
