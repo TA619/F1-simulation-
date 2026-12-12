@@ -49,6 +49,7 @@ export function App() {
         if (res.races.length === 0) {
           telemetryRequestIdRef.current += 1;
           setIsLoadingRaceData(false);
+          setTelemetryError(null);
           setSelectedRaceId("");
           setTimeline(null);
           setStrategy(null);
@@ -90,6 +91,9 @@ export function App() {
   useEffect(() => {
     if (!selectedRaceId || isSampleMode) {
       setIsLoadingRaceData(false);
+      if (!selectedRaceId) {
+        setTelemetryError(null);
+      }
       return undefined;
     }
 
@@ -142,6 +146,7 @@ export function App() {
 
   function handleSeasonChange(season: number): void {
     setIsSampleMode(false);
+    setTelemetryError(null);
     setSelectedSeason(season);
     const matching = allRaces.filter((r) => r.season === season);
     setSelectedRaceId(matching[0]?.race_id ?? "");
@@ -168,6 +173,12 @@ export function App() {
   }
 
   function retryLiveApi(): void {
+    if (isSampleMode) {
+      telemetryRequestIdRef.current += 1;
+      setSelectedRaceId("");
+      setTimeline(null);
+      setStrategy(null);
+    }
     setReloadTick((prev) => prev + 1);
   }
 

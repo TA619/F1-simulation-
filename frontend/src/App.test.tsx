@@ -507,4 +507,94 @@ describe("F1 Live Race Win Probability Dashboard", () => {
       expect(screen.queryByText("Lap 1 / 3")).not.toBeInTheDocument();
     });
   });
+
+  it("does not fetch sample race telemetry when exiting sample mode via Connect live API", async () => {
+    let isOffline = true;
+    const only2023Catalog: RacesResponse = {
+      season: null,
+      count: 1,
+      races: [MOCK_RACES.races[0]],
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (isOffline) {
+          return Promise.reject(new Error("Backend offline"));
+        }
+        if (url.endsWith("/races")) {
+          return Promise.resolve(new Response(JSON.stringify(only2023Catalog), { status: 200 }));
+        }
+        if (url.includes("/races/2023_01/timeline")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(makeTimeline("2023_01", "Bahrain Grand Prix", 2023, 1)),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.includes("/races/2023_01/strategy")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(makeStrategy("2023_01", "Bahrain Grand Prix", 2023, 1)),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(null, { status: 404 }));
+      });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Load sample replay" }));
+    expect(await screen.findByText("Lap 1 / 20")).toBeInTheDocument();
+
+    isOffline = false;
+    await user.click(screen.getByRole("button", { name: "Connect live API" }));
+    expect(await screen.findByText(/2023 Round 1 — Bahrain Grand Prix/)).toBeInTheDocument();
+    expect(await screen.findByText("Lap 1 / 3")).toBeInTheDocument();
+
+    const requestedUrls = fetchSpy.mock.calls.map(([req]) => String(req));
+    expect(requestedUrls.some((url) => url.includes("/races/2024_17/"))).toBe(false);
+  });
+
+  it("clears stale telemetry error when catalog refreshes to empty", async () => {
+    let returnEmpty = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/races")) {
+        if (returnEmpty) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ season: null, count: 0, races: [] }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify(MOCK_RACES), { status: 200 }));
+      }
+      if (url.includes("/races/2024_17/timeline")) {
+        return Promise.reject(new Error("Telemetry timeout"));
+      }
+      if (url.includes("/races/2024_17/strategy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Telemetry timeout");
+    returnEmpty = true;
+    await user.click(screen.getByRole("button", { name: "Retry connection" }));
+
+    expect(await screen.findByText("No races found in database")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
