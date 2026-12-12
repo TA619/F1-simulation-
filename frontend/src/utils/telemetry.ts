@@ -97,7 +97,7 @@ export interface ChartDriverSeries {
 
 export type TimelineChartRow = {
   lap: number;
-} & Record<string, number>;
+} & Record<string, number | undefined>;
 
 export function buildTimelineChartData(
   laps: LapTimelineEntry[],
@@ -129,8 +129,10 @@ export function buildTimelineChartData(
 
   const rows: TimelineChartRow[] = laps.map((entry) => {
     const point: TimelineChartRow = { lap: entry.lap };
-    for (const pred of entry.predictions) {
-      point[pred.driver_code] = Number((pred[metricMode] * 100).toFixed(1));
+    if (entry.lap <= currentLap) {
+      for (const pred of entry.predictions) {
+        point[pred.driver_code] = Number((pred[metricMode] * 100).toFixed(1));
+      }
     }
     return point;
   });

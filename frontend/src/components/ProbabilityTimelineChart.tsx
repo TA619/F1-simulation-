@@ -69,6 +69,7 @@ export function ProbabilityTimelineChart({
   const { rows, series } = buildTimelineChartData(laps, currentLap, metricMode);
   const topFive = series.filter((driver) => driver.isTopFive);
   const backgroundDrivers = series.filter((driver) => !driver.isTopFive);
+  const isFirstVisibleLap = laps.length > 0 && currentLap <= laps[0].lap;
   const title =
     metricMode === "win_prob" ? "Win probability timeline" : "Podium probability timeline";
 
@@ -78,7 +79,7 @@ export function ProbabilityTimelineChart({
         <div>
           <h2 className="panel-title">{title}</h2>
           <p className="panel-subtitle">
-            Top 5 contenders highlighted at lap {currentLap}
+            Live progression through lap {currentLap} (top 5 highlighted)
           </p>
         </div>
 
@@ -149,7 +150,11 @@ export function ProbabilityTimelineChart({
                   dataKey={driver.driverCode}
                   stroke={driver.color}
                   strokeWidth={2.5}
-                  dot={false}
+                  dot={
+                    isFirstVisibleLap
+                      ? { r: 3.5, strokeWidth: 0, fill: driver.color }
+                      : false
+                  }
                   activeDot={{ r: 4 }}
                   isAnimationActive={false}
                 />

@@ -10,6 +10,7 @@ import type {
   RaceStrategyResponse,
   RaceTimelineResponse,
 } from "./types/api";
+import { buildTimelineChartData } from "./utils/telemetry";
 
 const MOCK_RACES: RacesResponse = {
   season: null,
@@ -411,7 +412,7 @@ describe("F1 Live Race Win Probability Dashboard", () => {
     render(
       <StrategyView
         totalLaps={5}
-        currentLap={3}
+        currentLap={5}
         drivers={[
           {
             driver_id: "ver",
@@ -436,7 +437,7 @@ describe("F1 Live Race Win Probability Dashboard", () => {
       />,
     );
 
-    const stintBar = screen.getByTitle(/VER Stint 1: Soft \(L1–L5, 4 laps\)/);
+    const stintBar = screen.getByTitle(/VER Stint 1: Soft \(L1–L5, 5 laps\)/);
     expect(stintBar).toHaveStyle({ left: "0%", width: "100%" });
   });
 
@@ -596,5 +597,32 @@ describe("F1 Live Race Win Probability Dashboard", () => {
 
     expect(await screen.findByText("No races found in database")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("progressively reveals chart probabilities and tyre strategy only up to currentLap", () => {
+    const timeline = makeTimeline("2024_17", "Azerbaijan Grand Prix", 2024, 17);
+    const lap1Chart = buildTimelineChartData(timeline.laps, 1, "win_prob");
+
+    expect(lap1Chart.rows).toHaveLength(3);
+    expect(lap1Chart.rows[0].LEC).toBe(62);
+    expect(lap1Chart.rows[1].LEC).toBeUndefined();
+    expect(lap1Chart.rows[2].PIA).toBeUndefined();
+
+    const lap2Chart = buildTimelineChartData(timeline.laps, 2, "win_prob");
+    expect(lap2Chart.rows[1].PIA).toBe(71);
+    expect(lap2Chart.rows[2].PIA).toBeUndefined();
+
+    const strategy = makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17);
+    const { rerender } = render(
+      <StrategyView drivers={strategy.drivers} totalLaps={3} currentLap={1} />,
+    );
+
+    expect(screen.getByText("0 stops")).toBeInTheDocument();
+    expect(screen.getByTitle(/PIA Stint 1: Medium \(L1–L1, 1 lap\)/)).toBeInTheDocument();
+    expect(screen.queryByTitle(/PIA Stint 2/)).not.toBeInTheDocument();
+
+    rerender(<StrategyView drivers={strategy.drivers} totalLaps={3} currentLap={2} />);
+    expect(screen.getByText("1 stop")).toBeInTheDocument();
+    expect(screen.getByTitle(/PIA Stint 2: Hard \(L2–L2, 1 lap\)/)).toBeInTheDocument();
   });
 });
