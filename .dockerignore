@@ -23,5 +23,4 @@ notebooks/
 tests/
 
 frontend/
-ml/artifacts/*.joblib
 ml/artifacts/*.png

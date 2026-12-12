@@ -12,9 +12,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+COPY pyproject.toml ./
+RUN python -c "import tomllib, pathlib, subprocess, sys; deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '--upgrade', 'pip', *deps])"
 
 COPY --chown=appuser:appgroup ingestion ./ingestion
 COPY --chown=appuser:appgroup features ./features

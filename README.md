@@ -1,8 +1,10 @@
 # F1 Live Race Win Probability (`f1-race-insights`)
 
-At any lap **N** of a Formula 1 race, predict each driver's probability of winning and finishing on the podium using **only information available up to lap N**. The repository pairs a causal PostgreSQL ingestion and feature pipeline (`2023–2025`, `70` races / `77,617` laps), chronologically validated XGBoost models, a Redis-cached FastAPI service, and a React + Recharts lap-by-lap replay dashboard packaged with Docker Compose and GitHub Actions CI.
+At any lap **N** of a Formula 1 race, this system predicts each driver's probability of winning and finishing on the podium using **only information available up to lap N**. It pairs a causal PostgreSQL ingestion and feature pipeline (`2023–2025`, `70` races / `77,617` completed laps / `84,136` causal driver-lap rows), chronologically validated XGBoost models, a Redis-cached FastAPI service, and a React + Recharts progressive replay dashboard packaged with Docker Compose and GitHub Actions CI.
 
 ## Architecture
+
+Architectural decisions and rejected alternatives are recorded in [`DECISIONS.md`](DECISIONS.md) (see [`ADR-001`–`ADR-005`](DECISIONS.md)).
 
 ```mermaid
 flowchart LR
@@ -13,75 +15,84 @@ flowchart LR
     F --> ML["XGBoost Win & Podium Models (ml/)"]
     DB --> API["FastAPI Service (api/)"]
     ML --> API
-    R[("Redis 7 Cache (race_id:lap & timeline)")] <--> API
-    API <-->|"Proxy /api/*"| FE["React + Vite + Recharts via Nginx (frontend/)"]
+    R[("Redis 7 Cache (version:race_id:lap, timeline, strategy)")] <--> API
+    API <-->|"Nginx Proxy /api/*"| FE["React + Vite + Recharts (frontend/)"]
 ```
 
-- **Data Ingestion (`ingestion/`):** Historical F1 race results, laps, pit stops, tyre stints, race control flags, and weather (`2023–2025`, per ADR-005) via **Jolpica API** & **OpenF1 API**, stored idempotently in PostgreSQL (`races`, `drivers`, `laps`, `results`, `weather`).
-- **Feature Engineering (`features/`):** Pure, leakage-free `build_features(race_id, lap)` and `build_features_from_data(...)` computing causal positions, gaps, tyre state, pit stops, rolling clean pace, track status flags, weather, and pre-race driver/team form.
-- **Modeling (`ml/`):** XGBoost binary classifiers tuned via 5-fold `GroupKFold` (grouped by `race_id`) on strict chronological splits (`2023 + 2024 R1–16` train, `2024 R17–24` validation, `2025` held-out test) with per-lap probability normalization.
-- **Backend API (`api/`):** FastAPI service with Pydantic schemas, startup model loading, structured JSON timing logs, and Redis read-through caching.
-- **Frontend (`frontend/`):** Vite + React + TypeScript + Recharts dashboard served by Nginx, featuring a lap-by-lap race replay timeline, driver standings tower, and tyre stint strategy view.
+- **Data Ingestion (`ingestion/`):** Fetches historical race schedules, results, laps, pit stops, tyre stints, race control flags, and weather (`2023–2025`, per [`ADR-005`](DECISIONS.md#adr-005-free-data-sourcing-via-jolpica--openf1-apis-20232025-scope)) from Jolpica & OpenF1 and upserts them idempotently into PostgreSQL.
+- **Feature Engineering (`features/`):** Pure `build_features_from_data(...)` and DB-backed `build_features(race_id, lap)` verified against future-data leakage invariants in `tests/test_features.py`.
+- **Modeling (`ml/`):** XGBoost binary classifiers tuned via 5-fold `GroupKFold` (grouped by `race_id`) strictly on the training split (`2023 + 2024 R1–16`), evaluated on validation (`2024 R17–24`) and held-out test (`2025`), with per-lap probability normalization.
+- **Backend API (`api/`):** FastAPI service with startup model loading, structured JSON request-timing logs, and model-versioned Redis read-through caching.
+- **Frontend (`frontend/`):** Non-root Nginx container serving the Vite + React + TypeScript + Recharts dashboard, progressively drawing the probability timeline and tyre strategy bars up to the active replay lap.
 
-## Leakage Prevention Checklist
+## Causal & Leakage-Prevention Invariants
 
-All training and inference pipelines (`features/engineering.py`, `features/builder.py`) enforce the following invariants:
+All training and inference pipelines enforce the following rules (verified in `tests/test_features.py`):
 
-- **Never use final classification as a feature:** `build_features(race_id, lap)` omits `Result.final_position` and `Result.status` from DB queries and feature columns; targets (`won_race`, `podium`) are attached separately via `attach_targets`.
-- **Never use lap or weather data after lap N:** Causal snapshots filter `Lap` rows to `lap_end_ts <= leader_lap_end_ts(N)` (excluding unproven `NaT` timestamps above a driver's highest verified lap), and `Weather` readings to `weather.date <= leader_lap_end_ts(N)`.
-- **Pre-race driver and team form exclude current and future races:** Rolling finish-position and points averages are computed strictly over races chronologically before the target race (`race_date < current_date`, with `(season, round)` tie-breaking).
-- **No survivorship bias on retirements:** Drivers who retire later in the race remain active (`alive`) on all laps prior to retirement, and uncompleted starters are retained with causal grid/form features until their first completed lap.
-- **Automated invariance tests:** `tests/test_features.py` asserts identical feature outputs at lap `N` when all laps, weather rows, and future race results after `N` are deleted or altered.
+- **No final-result leakage:** Target labels (`won_race`, `podium`) are attached separately from feature extraction; post-race classification and status never enter feature columns.
+- **Strict lap-N temporal cutoff:** Driver telemetry snapshots include only laps completed at or before the leader's lap-N timestamp (excluding rows with missing `NaT` timestamps above a driver's last timestamped lap). Ingestion aligns OpenF1 weather timestamps (`weather.date <= lap_end_ts`) per lap, and feature builders filter weather rows to `lap_number <= N`.
+- **Pre-race form excludes current/future races:** Rolling driver and constructor finish/points form uses only prior completed races before the target race date and round.
+- **No retirement survivorship bias:** Uncompleted starters and drivers who retire later in the race remain active on earlier laps before retirement. *(This retention explains why the causal feature dataset contains `84,136` driver-lap rows across `70` races while raw completed DB laps total `77,617`.)*
 
 ## Modeling & Benchmark Results
 
-All metrics are recorded in [`ml/artifacts/metrics.json`](ml/artifacts/metrics.json) (`38` train races / `45,842` rows, `8` validation races / `9,480` rows, `24` held-out 2025 test races / `28,814` rows):
+All model metrics are recorded in [`ml/artifacts/metrics.json`](ml/artifacts/metrics.json) (`38` train races / `45,842` rows, `8` validation races / `9,480` rows, `24` held-out 2025 test races / `28,814` rows).
 
 ### Model vs. Baselines (Validation: `2024 R17–24` | Held-Out Test: `2025`)
 
-| Model | Val Win Log Loss | Val Win Brier | Val Podium Log Loss | Test Win Log Loss | Test Podium Log Loss | Test Top-1 @ 50% | Test Top-1 @ 90% |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **XGBoost (Ours)** | `0.0777` | `0.0187` | `0.3056` | `0.0854` | **`0.1726`** | `58.3%` | `75.0%` |
-| **Baseline A (Grid Position)** | `0.1519` | `0.0351` | `0.3667` | `0.0865` | `0.2163` | `66.7%` | `66.7%` |
-| **Baseline B (Current Position)** | `0.0607` | `0.0145` | `0.1959` | `0.0651` | `0.1556` | `75.0%` | `95.8%` |
+| Model | Val Win Log Loss | Val Win Brier | Val Podium Log Loss | Test Win Log Loss | Test Podium Log Loss | Test Podium Brier | Test Top-1 @ 50% | Test Top-1 @ 90% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **XGBoost (Ours)** | `0.0777` | `0.0187` | `0.3056` | `0.0854` | `0.1726` | **`0.0397`** | `58.3%` | `75.0%` |
+| **Baseline A (Grid Position)** | `0.1519` | `0.0351` | `0.3667` | `0.0865` | `0.2163` | `0.0590` | `66.7%` | `66.7%` |
+| **Baseline B (Current Position)** | **`0.0607`** | **`0.0145`** | **`0.1959`** | **`0.0651`** | **`0.1556`** | `0.0451` | **`75.0%`** | **`95.8%`** |
 
-### Live FastAPI + Postgres + Redis Benchmark (`2024_17`, 5 cold laps vs. 50 cached hits)
+- **Takeaway:** XGBoost improves on `Baseline A` across win/podium log loss and Brier scores on both splits, and outperforms `Baseline B` on `Test Podium Brier` (`0.0397` vs. `0.0451`) and early/mid-race test `podium_precision_at_3` (`0.778` vs. `0.750` at Lap 1; `0.806` vs. `0.764` at 25%; `0.833` vs. `0.819` at 50%). `Baseline B` remains stronger on overall win/podium log loss and late-race top-1 win accuracy (`75%–90%` checkpoints).
+
+### Live FastAPI + Postgres + Redis Benchmark (`2024_17`)
+
+Measured on local Dockerized Postgres 16 + Redis 7 via `python -m api.benchmark --base-url http://127.0.0.1:8000 --race-id 2024_17 --iterations 50` (default `--laps 1 5 10 15 20`, cached iterations on lap `1`; `--in-process` also supports offline SQLite runs):
 
 | Mode | p50 Latency | p95 Latency | Cache Hit Rate | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| **Cold (Postgres + Features + XGBoost)** | `125.41 ms` | `177.96 ms` | `0%` (`MISS`) | `1.0x` |
-| **Cached (Redis `HIT`)** | `4.21 ms` | `5.19 ms` | `100%` (`HIT`) | **`29.79x`** |
+| **Cold `/predictions` (Postgres + Features + XGBoost)** | `125.41 ms` | `177.96 ms` | `0%` (`MISS`) | `1.0x` |
+| **Cached `/predictions` (Redis `HIT`)** | `4.21 ms` | `5.19 ms` | `100%` (`HIT`) | **`29.79x`** |
+
+*(Cold full-race `GET /races/2024_17/timeline` across all `51` laps completed in `~2.55 s` and warmed all `51` per-lap Redis keys.)*
 
 ## Quickstart (Docker Compose)
 
-1. **Copy environment defaults and start the full stack:**
+Requires Docker Compose v2. Local development and CI target **Python 3.11+** and **Node.js 22**.
+
+1. **Copy environment defaults and start the stack:**
    ```bash
    cp .env.example .env
    docker compose up --build -d
    ```
-   - Dashboard: `http://localhost:5173` (Nginx serves the React bundle and proxies `/api/*` to `api:8000`)
-   - API docs & health: `http://localhost:8000/docs` and `http://localhost:8000/health`
+   - Dashboard: `http://localhost:5173` (Nginx serves the SPA and proxies `/api/*` → `http://api:8000/`)
+   - API & Swagger docs: `http://localhost:8000/health` and `http://localhost:8000/docs`
 
 2. **Populate PostgreSQL (`2023–2025`) and train the model artifacts:**
    ```bash
    python -m venv .venv
    # Activate .venv, then:
-   pip install -r requirements.txt
+   pip install -e ".[dev]"
    python -m ingestion.backfill --skip-existing
    python -m ml.train --evaluate-test
    docker compose restart api
    ```
-   > **Note:** On first boot with an empty database, the dashboard offers a **Load sample replay** fallback mode so the UI remains inspectable before running the backfill.
+   > **Note:** On first boot with an empty database, `GET /races` returns `count: 0` and `GET /health` reports `status: "degraded"` (`HTTP 200` while Postgres is up; `HTTP 503` if Postgres is unreachable or `?strict=true` is passed). The UI offers **Load sample replay** (`2024_17`, 20 laps) so the dashboard works before running the backfill.
 
-## Local Development & Verification
+## API & Configuration Reference
+
+- **Endpoints:** `GET /health` (`?strict=true` enforces loaded model), `GET /races` (`?season=1950..2100`), `GET /races/{race_id}/predictions?lap=N` (`lap >= 1`), `GET /races/{race_id}/timeline`, `GET /races/{race_id}/strategy` (works even if model is unloaded). Responses emit `X-Cache: HIT|MISS` and `X-Process-Time-Ms`.
+- **Environment variables:** `DATABASE_URL` (auto-normalizes `postgres://` and `postgresql://` to `postgresql+psycopg2://`), `REDIS_URL` (`redis://localhost:6379/0`), `MODEL_PATH` (`ml/artifacts/models.joblib`), `CACHE_TTL_SECONDS` (`86400`), `CORS_ORIGINS` (`http://localhost:5173,http://127.0.0.1:5173`), `FRONTEND_PORT` (`5173`), `VITE_API_BASE_URL` (`/api`).
+
+## Local Verification
 
 ```bash
 # Python lint + unit/integration tests
 ruff check .
 pytest -v
-
-# Live API latency benchmark (requires running API + Postgres + Redis)
-python -m api.benchmark --base-url http://127.0.0.1:8000 --race-id 2024_17 --iterations 50
 
 # Frontend typecheck, Vitest suite, and production build
 cd frontend
@@ -93,43 +104,40 @@ npm run build
 
 ## Deployment Notes
 
-A [`render.yaml`](render.yaml) blueprint is included for deploying the FastAPI container (`api/Dockerfile`), static React frontend (`frontend/`), PostgreSQL, and Redis on Render (or equivalent platforms such as Railway / Fly.io). Because the race corpus is historical, you can export your backfilled local database and restore it into a hosted Postgres instance:
+- **Render Blueprint ([`render.yaml`](render.yaml)):** Defines `f1-race-insights-api` (`api/Dockerfile` with `healthCheckPath: /health?strict=true`), `f1-race-insights-frontend` (`runtime: static`), PostgreSQL, and Redis. Before deploying:
+  1. Ensure `ml/artifacts/models.joblib` is built prior to Docker context packaging (or attach a Render persistent disk at `/app/ml/artifacts`).
+  2. Set `VITE_API_BASE_URL` on the static frontend to the API's public `https://...` URL and `CORS_ORIGINS` on the API to the static frontend origin.
+  3. Note that `plan: free` Redis (`allkeys-lru`) and free Postgres instances on Render have capacity/retention limits.
+- **Generic Container Hosts (Railway / Fly.io) & DB Dump:** Deploy `api/Dockerfile` and `frontend/Dockerfile` with `VITE_API_BASE_URL` (or Nginx `/api/` proxy). Because the race corpus is historical, you can export your backfilled database and restore it into hosted Postgres:
+  ```bash
+  docker compose exec -T db pg_dump -U f1user -d f1_insights --clean --if-exists > f1_insights.sql
+  psql "$DATABASE_URL" < f1_insights.sql
+  ```
 
-```bash
-docker compose exec -T db pg_dump -U f1user -d f1_insights --clean --if-exists > f1_insights.sql
-psql "$DATABASE_URL" < f1_insights.sql
-```
+## Limitations & Operational Risks
 
-If deploying `api/Dockerfile` without a mounted `./ml/artifacts` volume, bake or copy `ml/artifacts/models.joblib` into the deployment artifact (or point `MODEL_PATH` to mounted persistent storage).
-
-## Limitations & Future Work
-
-- **Unexpected race-day disruptions:** Error analysis in `ml/artifacts/metrics.json` shows highest win log-loss in wet or safety-car-heavy races where low grid starters win (e.g., `2024_21` São Paulo GP: winner started P17 with `50` rain laps and `8` SC/VSC laps).
-- **Late-race convergence with position:** Near the end of a race (`75%–90%`), current track position (`Baseline B`) already captures most win signal; the model adds the most value in podium probabilities and mid-race strategy windows.
-- **2023–2025 scope & batch ingestion:** OpenF1 unauthenticated coverage restricts the feature-complete corpus to `2023–2025` (`70` races, per `ADR-005`). Supporting live Grand Prix telemetry would replace batch Jolpica/OpenF1 polling with a streaming OpenF1/SignalR consumer.
+- **Split-dependent model errors:** In `ml/artifacts/metrics.json`, validation's highest win log-loss occurred in a wet, low-grid upset (`2024_21` São Paulo GP: P17 winner, `50` rain laps, `8` SC/VSC laps), whereas all top-5 `2025` test error races (`2025_08`, `2025_17`, `2025_20`, `2025_07`, `2025_10`) were dry (`rain_laps: 0`) P1/P2 winners assigned conservative win probabilities (e.g., `2025_08` `0.0925` mean winner win prob).
+- **Operational limits:** The API is read-only and unauthenticated with no built-in rate limiter; `api/Dockerfile` runs a single `uvicorn` worker, so concurrent cold `/timeline` requests share one process pool before Redis warms.
+- **2023–2025 batch scope:** Unauthenticated OpenF1 coverage restricts the feature-complete dataset to `2023–2025` (`70` races, per [`ADR-005`](DECISIONS.md#adr-005-free-data-sourcing-via-jolpica--openf1-apis-20232025-scope)). Live Grand Prix telemetry would require replacing batch polling with a streaming consumer.
 
 ## Project Layout
 
 ```text
 ├── api/                 # FastAPI service, Redis cache, benchmark & Dockerfile
-├── features/            # Leakage-free causal feature engineering
+├── features/            # Causal feature engineering
 ├── frontend/            # Vite + React + Recharts app, Nginx config & Dockerfile
 ├── ingestion/           # Jolpica + OpenF1 clients, cleaning, and backfill
 ├── ml/                  # Training, evaluation, metrics.json & saved artifacts
 ├── notebooks/           # Exploratory notebooks & DATA_QUIRKS.md
 ├── tests/               # Pytest suite
 ├── compose.yaml         # Full-stack Docker Compose (db, cache, api, frontend)
-├── render.yaml          # Render deployment blueprint
-└── .github/workflows/   # CI pipeline (ruff, pytest, frontend, docker builds)
+├── DECISIONS.md         # Architecture Decision Records (ADR-001 to ADR-005)
+├── pyproject.toml       # Python package & dev dependency manifest
+├── render.yaml          # Starter Render deployment blueprint
+└── .github/workflows/   # CI pipeline (ruff, pytest, frontend, docker smoke test)
 ```
 
 ## Status
 
-- [x] Phase 0: Project setup & infrastructure config
-- [x] Phase 1: Data exploration
-- [x] Phase 2: Database & ingestion pipeline (70 races / 77,617 laps backfilled into PostgreSQL for 2023–2025)
-- [x] Phase 3: Feature engineering
-- [x] Phase 4: Modeling & evaluation (XGBoost win & podium models trained on 38 races, validated on 8, evaluated on 24 held-out 2025 races; `ml/artifacts/metrics.json`)
-- [x] Phase 5: Backend API & Redis caching (live FastAPI + Postgres + Redis benchmarked at 125.4 ms cold p50 vs 4.2 ms cached p50, 29.79x speedup)
-- [x] Phase 6: React replay dashboard (Vite + TypeScript + Recharts timeline, replay controls, standings tower, strategy view & Vitest suite)
-- [x] Phase 7: Dockerization, CI & deployment (`api/Dockerfile`, `frontend/Dockerfile`, full-stack `compose.yaml`, CI Docker builds, `render.yaml`, and documented architecture & results)
+- [x] Phase 0–6: Setup, exploration, `2023–2025` Postgres ingestion, causal features, XGBoost evaluation, Redis-cached FastAPI, and progressive React replay dashboard.
+- [x] Phase 7: Non-root Dockerfiles, full-stack `compose.yaml`, CI pipeline with container smoke checks, `render.yaml`, and verified documentation.

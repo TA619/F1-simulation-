@@ -1,10 +1,12 @@
+# Starter Render Blueprint (see README.md Deployment Notes for model artifact,
+# VITE_API_BASE_URL, and CORS_ORIGINS configuration).
 services:
   - type: web
     name: f1-race-insights-api
     runtime: docker
     dockerfilePath: ./api/Dockerfile
     dockerContext: .
-    healthCheckPath: /health
+    healthCheckPath: /health?strict=true
     envVars:
       - key: DATABASE_URL
         fromDatabase:
