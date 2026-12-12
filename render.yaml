@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: f1-race-insights-api
+    runtime: docker
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: f1-race-insights-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: f1-race-insights-cache
+          property: connectionString
+      - key: MODEL_PATH
+        value: /app/ml/artifacts/models.joblib
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: f1-race-insights-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+
+  - type: keyvalue
+    name: f1-race-insights-cache
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+
+databases:
+  - name: f1-race-insights-db
+    plan: free
+    databaseName: f1_insights
+    user: f1user
