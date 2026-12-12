@@ -439,4 +439,72 @@ describe("F1 Live Race Win Probability Dashboard", () => {
     const stintBar = screen.getByTitle(/VER Stint 1: Soft \(L1–L5, 4 laps\)/);
     expect(stintBar).toHaveStyle({ left: "0%", width: "100%" });
   });
+
+  it("preserves catalog error when concurrent telemetry succeeds and drops stale empty-catalog telemetry", async () => {
+    let phase: "initial" | "retry_fail_catalog" | "retry_empty_catalog" = "initial";
+    const deferred: { resolve: ((resp: Response) => void) | null } = { resolve: null };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/races")) {
+        if (phase === "initial") {
+          return Promise.resolve(new Response(JSON.stringify(MOCK_RACES), { status: 200 }));
+        }
+        if (phase === "retry_fail_catalog") {
+          return Promise.reject(new Error("Catalog refresh failed"));
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ season: null, count: 0, races: [] }), { status: 200 }),
+        );
+      }
+      if (url.includes("/races/2024_17/timeline")) {
+        if (phase === "initial") {
+          return Promise.reject(new Error("Initial telemetry error"));
+        }
+        if (phase === "retry_empty_catalog") {
+          return new Promise<Response>((resolve) => {
+            deferred.resolve = resolve;
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeTimeline("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/races/2024_17/strategy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Initial telemetry error");
+
+    phase = "retry_fail_catalog";
+    await user.click(screen.getByRole("button", { name: "Retry connection" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Catalog refresh failed");
+
+    phase = "retry_empty_catalog";
+    await user.click(screen.getByRole("button", { name: "Retry connection" }));
+    expect(await screen.findByText("No races found in database")).toBeInTheDocument();
+
+    deferred.resolve?.(
+      new Response(
+        JSON.stringify(makeTimeline("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+        { status: 200 },
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("Lap 1 / 3")).not.toBeInTheDocument();
+    });
+  });
 });

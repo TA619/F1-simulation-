@@ -26,16 +26,18 @@ export function App() {
 
   const [isLoadingRaces, setIsLoadingRaces] = useState<boolean>(true);
   const [isLoadingRaceData, setIsLoadingRaceData] = useState<boolean>(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [isSampleMode, setIsSampleMode] = useState<boolean>(false);
   const [reloadTick, setReloadTick] = useState<number>(0);
   const catalogRequestIdRef = useRef<number>(0);
   const telemetryRequestIdRef = useRef<number>(0);
+  const errorMessage = catalogError ?? telemetryError;
 
   const loadRaceCatalog = useCallback((signal: AbortSignal) => {
     const requestId = ++catalogRequestIdRef.current;
     setIsLoadingRaces(true);
-    setErrorMessage(null);
+    setCatalogError(null);
     setIsSampleMode(false);
 
     fetchRaces(null, signal)
@@ -45,6 +47,8 @@ export function App() {
         }
         setAllRaces(res.races);
         if (res.races.length === 0) {
+          telemetryRequestIdRef.current += 1;
+          setIsLoadingRaceData(false);
           setSelectedRaceId("");
           setTimeline(null);
           setStrategy(null);
@@ -68,7 +72,7 @@ export function App() {
         }
         const message =
           err instanceof Error ? err.message : "Unable to load race catalog from API.";
-        setErrorMessage(message);
+        setCatalogError(message);
       })
       .finally(() => {
         if (requestId === catalogRequestIdRef.current) {
@@ -92,7 +96,7 @@ export function App() {
     const requestId = ++telemetryRequestIdRef.current;
     const controller = new AbortController();
     setIsLoadingRaceData(true);
-    setErrorMessage(null);
+    setTelemetryError(null);
 
     Promise.all([
       fetchRaceTimeline(selectedRaceId, controller.signal),
@@ -102,7 +106,7 @@ export function App() {
         if (controller.signal.aborted || requestId !== telemetryRequestIdRef.current) {
           return;
         }
-        setErrorMessage(null);
+        setTelemetryError(null);
         setTimeline(tlResp);
         setStrategy(stratResp);
       })
@@ -116,7 +120,7 @@ export function App() {
         }
         const message =
           err instanceof Error ? err.message : "Unable to load race telemetry timeline.";
-        setErrorMessage(message);
+        setTelemetryError(message);
         setTimeline(null);
         setStrategy(null);
       })
@@ -154,7 +158,8 @@ export function App() {
     setIsSampleMode(true);
     setIsLoadingRaces(false);
     setIsLoadingRaceData(false);
-    setErrorMessage(null);
+    setCatalogError(null);
+    setTelemetryError(null);
     setAllRaces(SAMPLE_RACES);
     setSelectedSeason(SAMPLE_RACES[0].season);
     setSelectedRaceId(SAMPLE_RACES[0].race_id);
