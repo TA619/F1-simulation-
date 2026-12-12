@@ -8,6 +8,8 @@ export interface CompoundMeta {
   border: string;
 }
 
+export const COMPOUND_ORDER = ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"] as const;
+
 const COMPOUND_TABLE: Record<string, CompoundMeta> = {
   SOFT: {
     label: "Soft",
@@ -109,7 +111,7 @@ export function buildTimelineChartData(
   }
 
   const activeEntry =
-    laps.find((entry) => entry.lap === currentLap) ?? laps[laps.length - 1];
+    laps.find((entry) => entry.lap === currentLap) ?? laps[0];
 
   const ranked = [...activeEntry.predictions].sort(
     (a, b) => b[metricMode] - a[metricMode],
@@ -131,7 +133,7 @@ export function buildTimelineChartData(
     const point: TimelineChartRow = { lap: entry.lap };
     if (entry.lap <= currentLap) {
       for (const pred of entry.predictions) {
-        point[pred.driver_code] = Number((pred[metricMode] * 100).toFixed(1));
+        point[pred.driver_id] = Number((pred[metricMode] * 100).toFixed(1));
       }
     }
     return point;

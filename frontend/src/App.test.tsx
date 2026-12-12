@@ -604,13 +604,17 @@ describe("F1 Live Race Win Probability Dashboard", () => {
     const lap1Chart = buildTimelineChartData(timeline.laps, 1, "win_prob");
 
     expect(lap1Chart.rows).toHaveLength(3);
-    expect(lap1Chart.rows[0].LEC).toBe(62);
-    expect(lap1Chart.rows[1].LEC).toBeUndefined();
-    expect(lap1Chart.rows[2].PIA).toBeUndefined();
+    expect(lap1Chart.rows[0].leclerc).toBe(62);
+    expect(lap1Chart.rows[1].leclerc).toBeUndefined();
+    expect(lap1Chart.rows[2].piastri).toBeUndefined();
+
+    // Missing/zero currentLap falls back to laps[0] (never leaks final-lap rankings)
+    const zeroLapChart = buildTimelineChartData(timeline.laps, 0, "win_prob");
+    expect(zeroLapChart.series[0].driverId).toBe("leclerc");
 
     const lap2Chart = buildTimelineChartData(timeline.laps, 2, "win_prob");
-    expect(lap2Chart.rows[1].PIA).toBe(71);
-    expect(lap2Chart.rows[2].PIA).toBeUndefined();
+    expect(lap2Chart.rows[1].piastri).toBe(71);
+    expect(lap2Chart.rows[2].piastri).toBeUndefined();
 
     const strategy = makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17);
     const { rerender } = render(
@@ -624,5 +628,94 @@ describe("F1 Live Race Win Probability Dashboard", () => {
     rerender(<StrategyView drivers={strategy.drivers} totalLaps={3} currentLap={2} />);
     expect(screen.getByText("1 stop")).toBeInTheDocument();
     expect(screen.getByTitle(/PIA Stint 2: Hard \(L2–L2, 1 lap\)/)).toBeInTheDocument();
+
+    // Final 1-lap stint on a 70-lap race stays clamped within 100% width
+    rerender(
+      <StrategyView
+        totalLaps={70}
+        currentLap={70}
+        drivers={[
+          {
+            driver_id: "ver",
+            driver_code: "VER",
+            driver_name: "Max Verstappen",
+            constructor: "Red Bull",
+            total_stops: 1,
+            stints: [
+              {
+                stint: 1,
+                compound: "SOFT",
+                start_lap: 70,
+                end_lap: 70,
+                lap_count: 1,
+                tyre_age_start: 1,
+                tyre_age_end: 1,
+              },
+            ],
+            pit_stops: [],
+          },
+        ]}
+      />,
+    );
+    const lateStint = screen.getByTitle(/VER Stint 1: Soft \(L70–L70, 1 lap\)/);
+    expect(lateStint).toHaveStyle({ left: "98%", width: "2%" });
+  });
+
+  it("preserves selected race when retrying telemetry after an error", async () => {
+    let fail2023 = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/races")) {
+        return Promise.resolve(new Response(JSON.stringify(MOCK_RACES), { status: 200 }));
+      }
+      if (url.includes("/races/2024_17/timeline")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeTimeline("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/races/2024_17/strategy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeStrategy("2024_17", "Azerbaijan Grand Prix", 2024, 17)),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/races/2023_01/timeline")) {
+        if (fail2023) {
+          return Promise.reject(new Error("2023 telemetry offline"));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeTimeline("2023_01", "Bahrain Grand Prix", 2023, 1)),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/races/2023_01/strategy")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeStrategy("2023_01", "Bahrain Grand Prix", 2023, 1)),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Lap 1 / 3")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Season"), "2023");
+    expect(await screen.findByRole("alert")).toHaveTextContent("2023 telemetry offline");
+
+    fail2023 = false;
+    await user.click(screen.getByRole("button", { name: "Retry connection" }));
+    expect(await screen.findByText(/2023 Round 1 — Bahrain Grand Prix/)).toBeInTheDocument();
+    expect(await screen.findByText("Lap 1 / 3")).toBeInTheDocument();
   });
 });

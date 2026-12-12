@@ -1,13 +1,11 @@
 import type { DriverStrategy } from "../types/api";
-import { getCompoundMeta } from "../utils/telemetry";
+import { COMPOUND_ORDER, getCompoundMeta } from "../utils/telemetry";
 
 interface StrategyViewProps {
   drivers: DriverStrategy[];
   totalLaps: number | null;
   currentLap: number;
 }
-
-const COMPOUND_LEGEND = ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"] as const;
 
 export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewProps) {
   const maxStintEnd = drivers.reduce((maxLap, drv) => {
@@ -29,7 +27,7 @@ export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewPro
         </div>
 
         <ul className="compound-legend" aria-label="Tyre compound legend">
-          {COMPOUND_LEGEND.map((name) => {
+          {COMPOUND_ORDER.map((name) => {
             const meta = getCompoundMeta(name);
             return (
               <li key={name} className="compound-legend-item">
@@ -73,8 +71,14 @@ export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewPro
                     const visibleEnd =
                       currentLap > 0 ? Math.min(stint.end_lap, currentLap) : stint.end_lap;
                     const spanLaps = Math.max(1, visibleEnd - stint.start_lap + 1);
-                    const widthPct = Math.max(2, (spanLaps / raceLength) * 100);
-                    const leftPct = Math.max(0, ((stint.start_lap - 1) / raceLength) * 100);
+                    const leftPct = Math.min(
+                      98,
+                      Math.max(0, ((stint.start_lap - 1) / raceLength) * 100),
+                    );
+                    const widthPct = Math.min(
+                      100 - leftPct,
+                      Math.max(2, (spanLaps / raceLength) * 100),
+                    );
                     const showRange = widthPct >= 11;
                     return (
                       <div
