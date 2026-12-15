@@ -15,6 +15,10 @@ import type {
   RaceTimelineResponse,
 } from "./types/api";
 
+function getSeasonsDesc(races: RaceSummary[]): number[] {
+  return [...new Set(races.map((r) => r.season))].sort((a, b) => b - a);
+}
+
 export function App() {
   const [allRaces, setAllRaces] = useState<RaceSummary[]>([]);
   const [selectedSeason, setSelectedSeason] = useState<number>(2024);
@@ -55,13 +59,15 @@ export function App() {
           setStrategy(null);
           return;
         }
-        const seasonsDesc = [...new Set(res.races.map((r) => r.season))].sort(
-          (a, b) => b - a,
-        );
+        const seasonsDesc = getSeasonsDesc(res.races);
         const initialSeason = seasonsDesc[0];
-        const firstRace = res.races.find((r) => r.season === initialSeason) ?? res.races[0];
-        setSelectedSeason(firstRace.season);
-        setSelectedRaceId(firstRace.race_id);
+        const defaultRace = res.races.find((r) => r.season === initialSeason) ?? res.races[0];
+        setSelectedRaceId((prevId) => {
+          const preserved = prevId ? res.races.find((r) => r.race_id === prevId) : undefined;
+          const target = preserved ?? defaultRace;
+          setSelectedSeason(target.season);
+          return target.race_id;
+        });
       })
       .catch((err: unknown) => {
         if (
@@ -140,7 +146,7 @@ export function App() {
   const laps = timeline?.laps ?? [];
   const replay = useRaceReplay(laps);
 
-  const seasons = [...new Set(allRaces.map((r) => r.season))].sort((a, b) => b - a);
+  const seasons = getSeasonsDesc(allRaces);
   const seasonRaces = allRaces.filter((r) => r.season === selectedSeason);
   const activeRace = allRaces.find((r) => r.race_id === selectedRaceId) ?? null;
 
@@ -154,6 +160,7 @@ export function App() {
 
   function handleRaceChange(raceId: string): void {
     setIsSampleMode(false);
+    setTelemetryError(null);
     setSelectedRaceId(raceId);
   }
 
@@ -250,8 +257,8 @@ export function App() {
         <section className="panel state-panel">
           <h2 className="state-title">No races found in database</h2>
           <p className="state-copy">
-            Run the Phase 2 ingestion backfill to populate races, or load the bundled sample
-            race to explore the replay interface.
+            Run the ingestion backfill to populate races, or load the bundled sample race to
+            explore the replay interface.
           </p>
           <div className="state-actions">
             <button type="button" className="action-btn" onClick={retryLiveApi}>

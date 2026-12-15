@@ -1,13 +1,11 @@
 import type { DriverStrategy } from "../types/api";
-import { getCompoundMeta } from "../utils/telemetry";
+import { COMPOUND_ORDER, getCompoundMeta } from "../utils/telemetry";
 
 interface StrategyViewProps {
   drivers: DriverStrategy[];
   totalLaps: number | null;
   currentLap: number;
 }
-
-const COMPOUND_LEGEND = ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"] as const;
 
 export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewProps) {
   const maxStintEnd = drivers.reduce((maxLap, drv) => {
@@ -29,7 +27,7 @@ export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewPro
         </div>
 
         <ul className="compound-legend" aria-label="Tyre compound legend">
-          {COMPOUND_LEGEND.map((name) => {
+          {COMPOUND_ORDER.map((name) => {
             const meta = getCompoundMeta(name);
             return (
               <li key={name} className="compound-legend-item">
@@ -48,54 +46,73 @@ export function StrategyView({ drivers, totalLaps, currentLap }: StrategyViewPro
         <div className="empty-state">No stint telemetry recorded for this race.</div>
       ) : (
         <div className="strategy-rows">
-          {drivers.map((driver) => (
-            <div key={driver.driver_id} className="strategy-row">
-              <div className="strategy-driver">
-                <span className="driver-code">{driver.driver_code}</span>
-                <span className="mono-value stops-count">
-                  {driver.total_stops} {driver.total_stops === 1 ? "stop" : "stops"}
-                </span>
-              </div>
+          {drivers.map((driver) => {
+            const visibleStints =
+              currentLap > 0
+                ? driver.stints.filter((stint) => stint.start_lap <= currentLap)
+                : driver.stints;
+            const visibleStops =
+              currentLap > 0
+                ? driver.pit_stops.filter((stop) => stop.lap < currentLap).length
+                : driver.total_stops;
 
-              <div className="stint-track">
-                {driver.stints.map((stint) => {
-                  const compound = getCompoundMeta(stint.compound);
-                  const spanLaps = Math.max(1, stint.end_lap - stint.start_lap + 1);
-                  const widthPct = Math.max(2, (spanLaps / raceLength) * 100);
-                  const leftPct = Math.max(0, ((stint.start_lap - 1) / raceLength) * 100);
-                  const showRange = widthPct >= 11;
-                  return (
+            return (
+              <div key={driver.driver_id} className="strategy-row">
+                <div className="strategy-driver">
+                  <span className="driver-code">{driver.driver_code}</span>
+                  <span className="mono-value stops-count">
+                    {visibleStops} {visibleStops === 1 ? "stop" : "stops"}
+                  </span>
+                </div>
+
+                <div className="stint-track">
+                  {visibleStints.map((stint) => {
+                    const compound = getCompoundMeta(stint.compound);
+                    const visibleEnd =
+                      currentLap > 0 ? Math.min(stint.end_lap, currentLap) : stint.end_lap;
+                    const spanLaps = Math.max(1, visibleEnd - stint.start_lap + 1);
+                    const leftPct = Math.min(
+                      98,
+                      Math.max(0, ((stint.start_lap - 1) / raceLength) * 100),
+                    );
+                    const widthPct = Math.min(
+                      100 - leftPct,
+                      Math.max(2, (spanLaps / raceLength) * 100),
+                    );
+                    const showRange = widthPct >= 11;
+                    return (
+                      <div
+                        key={`${driver.driver_id}-stint-${stint.stint}`}
+                        className="stint-segment"
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          backgroundColor: compound.bg,
+                          color: compound.fg,
+                          borderColor: compound.border,
+                        }}
+                        title={`${driver.driver_code} Stint ${stint.stint}: ${compound.label} (L${stint.start_lap}–L${visibleEnd}, ${spanLaps} ${spanLaps === 1 ? "lap" : "laps"})`}
+                      >
+                        {showRange && (
+                          <span className="stint-label mono-value">
+                            {compound.shortLabel} {stint.start_lap}-{visibleEnd}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {cursorLeftPct != null && (
                     <div
-                      key={`${driver.driver_id}-stint-${stint.stint}`}
-                      className="stint-segment"
-                      style={{
-                        left: `${leftPct}%`,
-                        width: `${widthPct}%`,
-                        backgroundColor: compound.bg,
-                        color: compound.fg,
-                        borderColor: compound.border,
-                      }}
-                      title={`${driver.driver_code} Stint ${stint.stint}: ${compound.label} (L${stint.start_lap}–L${stint.end_lap}, ${stint.lap_count} laps)`}
-                    >
-                      {showRange && (
-                        <span className="stint-label mono-value">
-                          {compound.shortLabel} {stint.start_lap}-{stint.end_lap}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {cursorLeftPct != null && (
-                  <div
-                    className="strategy-lap-cursor"
-                    style={{ left: `${cursorLeftPct}%` }}
-                    aria-hidden="true"
-                  />
-                )}
+                      className="strategy-lap-cursor"
+                      style={{ left: `${cursorLeftPct}%` }}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

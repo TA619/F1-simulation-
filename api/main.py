@@ -11,9 +11,11 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, Response, status
+from fastapi import Path as ApiPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.cache import PredictionCache, create_redis_client
 from api.config import ApiSettings, get_settings
@@ -34,11 +36,12 @@ from api.service import (
     get_race_timeline,
     list_races,
 )
-from ingestion.db import create_db_engine
+from ingestion.db import create_db_engine, init_db
 from ml import RaceOutcomeModels, load_models
 
 _UNSET: Any = object()
 _EXTRA_LOG_FIELDS = ("method", "path", "status_code", "duration_ms", "cache")
+RaceIdPath = Annotated[str, ApiPath(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")]
 
 
 class _JsonLogFormatter(logging.Formatter):
@@ -86,6 +89,30 @@ CacheDep = Annotated[PredictionCache, Depends(_get_cache)]
 ModelDep = Annotated[RaceOutcomeModels | None, Depends(_get_model_bundle)]
 
 
+def _init_schema_with_retry(
+    db_engine: Engine,
+    logger: logging.Logger,
+    *,
+    attempts: int = 3,
+    delay_seconds: float = 0.5,
+) -> bool:
+    """Attempt schema initialization with brief retries; return whether schema is ready."""
+    for attempt in range(1, attempts + 1):
+        try:
+            init_db(db_engine)
+            return True
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "Schema initialization attempt %d/%d failed: %s",
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt < attempts:
+                time.sleep(delay_seconds)
+    return False
+
+
 def create_app(
     settings: ApiSettings | None = None,
     *,
@@ -101,6 +128,9 @@ def create_app(
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         owns_engine = engine is _UNSET
         db_engine = create_db_engine(cfg.database_url) if owns_engine else engine
+        schema_initialized = True
+        if owns_engine and db_engine is not None:
+            schema_initialized = _init_schema_with_retry(db_engine, api_logger)
 
         owns_cache = cache is _UNSET
         if owns_cache:
@@ -125,6 +155,7 @@ def create_app(
 
         app_instance.state.settings = cfg
         app_instance.state.db_engine = db_engine
+        app_instance.state.schema_initialized = schema_initialized
         app_instance.state.cache = pred_cache
         app_instance.state.model_bundle = loaded_bundle
 
@@ -153,7 +184,20 @@ def create_app(
     @app.middleware("http")
     async def timing_middleware(request: Request, call_next: Any) -> Response:
         start = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            api_logger.exception(
+                "request_failed",
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": 500,
+                    "duration_ms": duration_ms,
+                },
+            )
+            raise
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         response.headers["X-Process-Time-Ms"] = f"{duration_ms:.2f}"
         api_logger.info(
@@ -186,18 +230,38 @@ def create_app(
         )
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
-    def health(db_engine: EngineDep, pred_cache: CacheDep, bundle: ModelDep) -> HealthResponse:
-        db_ok = check_db_health(db_engine) if db_engine is not None else False
+    def health(
+        request: Request,
+        db_engine: EngineDep,
+        pred_cache: CacheDep,
+        bundle: ModelDep,
+        strict: bool = False,
+    ) -> HealthResponse | JSONResponse:
+        schema_ready = bool(getattr(request.app.state, "schema_initialized", True))
+        if not schema_ready and db_engine is not None:
+            try:
+                init_db(db_engine)
+                request.app.state.schema_initialized = True
+                schema_ready = True
+            except SQLAlchemyError as exc:
+                api_logger.warning("Deferred schema initialization failed: %s", exc)
+        db_ok = schema_ready and (check_db_health(db_engine) if db_engine is not None else False)
         redis_ok = pred_cache.ping() if pred_cache is not None else False
         model_loaded = bundle is not None
         overall = "ok" if (db_ok and model_loaded) else "degraded"
-        return HealthResponse(
+        payload = HealthResponse(
             status=overall,
             database="ok" if db_ok else "unavailable",
             redis="ok" if redis_ok else "unavailable",
             model_loaded=model_loaded,
             model_version=bundle.version if bundle is not None else None,
         )
+        if not db_ok or (strict and not model_loaded):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=payload.model_dump(mode="json"),
+            )
+        return payload
 
     @app.get("/races", response_model=RacesResponse, tags=["races"])
     def races(
@@ -208,7 +272,7 @@ def create_app(
 
     @app.get("/races/{race_id}/predictions", response_model=RacePredictionResponse, tags=["races"])
     def race_predictions(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,
@@ -227,7 +291,7 @@ def create_app(
 
     @app.get("/races/{race_id}/timeline", response_model=RaceTimelineResponse, tags=["races"])
     def race_timeline(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,
@@ -244,7 +308,7 @@ def create_app(
 
     @app.get("/races/{race_id}/strategy", response_model=RaceStrategyResponse, tags=["races"])
     def race_strategy(
-        race_id: str,
+        race_id: RaceIdPath,
         response: Response,
         db_engine: EngineDep,
         pred_cache: CacheDep,

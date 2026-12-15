@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from sqlalchemy import create_engine, event, func, select
 
 from ingestion.backfill import backfill_seasons
 from ingestion.cleaning import clean_race_data
-from ingestion.db import get_session, init_db
+from ingestion.db import get_database_url, get_session, init_db, normalize_database_url
 from ingestion.load_race import load_race, persist_race_bundle
 from ingestion.models import Driver, Lap, Race, Result, Weather
 
@@ -133,3 +134,31 @@ def test_load_race_and_backfill_skip_existing(race_inputs: dict[str, Any]) -> No
     )
     assert summary == {"succeeded": [], "skipped": ["2023_06"], "failed": []}
     assert j_stub.lap_calls == 1
+
+
+def test_normalize_database_url() -> None:
+    """Normalize Render-style postgres:// and bare postgresql:// URLs for psycopg2."""
+    assert (
+        normalize_database_url("postgres://u:p@host:5432/db")
+        == "postgresql+psycopg2://u:p@host:5432/db"
+    )
+    assert (
+        normalize_database_url("postgresql://u:p@host:5432/db")
+        == "postgresql+psycopg2://u:p@host:5432/db"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg2://u:p@host:5432/db")
+        == "postgresql+psycopg2://u:p@host:5432/db"
+    )
+    assert normalize_database_url("sqlite:///:memory:") == "sqlite:///:memory:"
+
+
+def test_get_database_url_encodes_postgres_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discrete POSTGRES_* env vars must percent-encode @ and : in passwords."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("POSTGRES_HOST", "db")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_USER", "f1user")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "p@ss:word/1")
+    monkeypatch.setenv("POSTGRES_DB", "f1_insights")
+    assert get_database_url() == "postgresql+psycopg2://f1user:p%40ss%3Aword%2F1@db:5432/f1_insights"

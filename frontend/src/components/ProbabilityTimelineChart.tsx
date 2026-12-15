@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   CartesianGrid,
   Line,
@@ -20,6 +21,7 @@ interface ProbabilityTimelineChartProps {
 
 interface CustomTooltipPayloadItem {
   dataKey?: string | number;
+  name?: string | number;
   value?: number;
   color?: string;
 }
@@ -51,7 +53,7 @@ function TimelineTooltip({ active, label, payload }: CustomTooltipProps) {
                 className="legend-swatch"
                 style={{ backgroundColor: item.color ?? "#94A3B8" }}
               />
-              {String(item.dataKey)}
+              {String(item.name ?? item.dataKey)}
             </span>
             <span className="mono-value">{(item.value ?? 0).toFixed(1)}%</span>
           </li>
@@ -66,9 +68,19 @@ export function ProbabilityTimelineChart({
   currentLap,
   metricMode,
 }: ProbabilityTimelineChartProps) {
-  const { rows, series } = buildTimelineChartData(laps, currentLap, metricMode);
+  const { rows, series } = useMemo(
+    () => buildTimelineChartData(laps, currentLap, metricMode),
+    [laps, currentLap, metricMode],
+  );
   const topFive = series.filter((driver) => driver.isTopFive);
-  const backgroundDrivers = series.filter((driver) => !driver.isTopFive);
+  const orderedLines = useMemo(
+    () =>
+      [...series].sort(
+        (a, b) => Number(a.isTopFive) - Number(b.isTopFive) || a.driverId.localeCompare(b.driverId),
+      ),
+    [series],
+  );
+  const isFirstVisibleLap = laps.length > 0 && currentLap <= laps[0].lap;
   const title =
     metricMode === "win_prob" ? "Win probability timeline" : "Podium probability timeline";
 
@@ -78,7 +90,7 @@ export function ProbabilityTimelineChart({
         <div>
           <h2 className="panel-title">{title}</h2>
           <p className="panel-subtitle">
-            Top 5 contenders highlighted at lap {currentLap}
+            Live progression through lap {currentLap} (top 5 highlighted)
           </p>
         </div>
 
@@ -130,27 +142,21 @@ export function ProbabilityTimelineChart({
                   strokeWidth={1.75}
                 />
               )}
-              {backgroundDrivers.map((driver) => (
+              {orderedLines.map((driver) => (
                 <Line
                   key={driver.driverId}
                   type="monotone"
-                  dataKey={driver.driverCode}
+                  dataKey={driver.driverId}
+                  name={driver.driverCode}
                   stroke={driver.color}
-                  strokeWidth={1.25}
-                  strokeOpacity={0.28}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              ))}
-              {topFive.map((driver) => (
-                <Line
-                  key={driver.driverId}
-                  type="monotone"
-                  dataKey={driver.driverCode}
-                  stroke={driver.color}
-                  strokeWidth={2.5}
-                  dot={false}
-                  activeDot={{ r: 4 }}
+                  strokeWidth={driver.isTopFive ? 2.5 : 1.25}
+                  strokeOpacity={driver.isTopFive ? 1 : 0.28}
+                  dot={
+                    driver.isTopFive && isFirstVisibleLap
+                      ? { r: 3.5, strokeWidth: 0, fill: driver.color }
+                      : false
+                  }
+                  activeDot={driver.isTopFive ? { r: 4 } : false}
                   isAnimationActive={false}
                 />
               ))}

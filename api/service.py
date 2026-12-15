@@ -212,7 +212,7 @@ def get_race_predictions(
     if model_bundle is None:
         raise ModelUnavailableError("Trained model artifact is not loaded")
 
-    cache_key = prediction_cache_key(race_id, lap)
+    cache_key = prediction_cache_key(race_id, lap, model_version=model_bundle.version)
     cached = cache.get_json(cache_key)
     if cached is not None:
         try:
@@ -262,7 +262,7 @@ def get_race_timeline(
     if model_bundle is None:
         raise ModelUnavailableError("Trained model artifact is not loaded")
 
-    tl_key = timeline_cache_key(race_id)
+    tl_key = timeline_cache_key(race_id, model_version=model_bundle.version)
     cached = cache.get_json(tl_key)
     if cached is not None:
         try:
@@ -310,9 +310,9 @@ def get_race_timeline(
             rain_flag=rain_flag,
             predictions=predictions,
         )
-        cache_batch[prediction_cache_key(race.race_id, lap_int)] = per_lap_resp.model_dump(
-            mode="json"
-        )
+        cache_batch[
+            prediction_cache_key(race.race_id, lap_int, model_version=model_bundle.version)
+        ] = per_lap_resp.model_dump(mode="json")
 
     timeline = RaceTimelineResponse(
         race_id=race.race_id,
