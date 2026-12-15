@@ -108,14 +108,14 @@ npm run build
 
 ## Deployment Notes
 
-- **Render Blueprint ([`render.yaml`](render.yaml)):** Defines `f1-race-insights-api` (`api/Dockerfile` with `healthCheckPath: /health?strict=true`), `f1-race-insights-frontend` (`runtime: static`), PostgreSQL, and Redis. Before deploying:
-  1. Ensure `ml/artifacts/models.joblib` is built prior to Docker context packaging (or attach a Render persistent disk at `/app/ml/artifacts`).
+- **Render Blueprint ([`render.yaml`](render.yaml)):** Defines `f1-race-insights-api` (`api/Dockerfile` with `healthCheckPath: /health?strict=true`), `f1-race-insights-frontend` (`runtime: static`), PostgreSQL, and Redis (`ipAllowList: []`). Before deploying:
+  1. Because `ml/artifacts/*.joblib` is gitignored, deliver the trained model before enabling `/health?strict=true`: either attach a Render persistent disk at `/app/ml/artifacts`, run `python -m ml.train --evaluate-test` (or upload `models.joblib` onto that disk), and redeploy/restart the API service, or download a hosted `models.joblib` during the Docker image build.
   2. Set `VITE_API_BASE_URL` on the static frontend to the API's public `https://...` URL and `CORS_ORIGINS` on the API to the static frontend origin.
   3. Note that `plan: free` Redis (`allkeys-lru`) and free Postgres instances on Render have capacity/retention limits.
-- **Generic Container Hosts (Railway / Fly.io) & DB Dump:** Deploy `api/Dockerfile` and `frontend/Dockerfile` with `VITE_API_BASE_URL` (or Nginx `/api/` proxy). Because the race corpus is historical, you can export your backfilled database and restore it into hosted Postgres:
+- **Generic Container Hosts (Railway / Fly.io) & DB Dump:** Deploy `api/Dockerfile` and `frontend/Dockerfile` with `VITE_API_BASE_URL` (or Nginx `/api/` proxy). Because the race corpus is historical, export your backfilled database and restore it into hosted Postgres using a `libpq`-compatible `postgresql://` URL (without `+psycopg2`):
   ```bash
   docker compose exec -T db pg_dump -U f1user -d f1_insights --clean --if-exists > f1_insights.sql
-  psql "$DATABASE_URL" < f1_insights.sql
+  psql "$POSTGRES_LIBPQ_URL" < f1_insights.sql
   ```
 
 ## Limitations & Operational Risks

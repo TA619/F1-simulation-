@@ -36,6 +36,7 @@ services:
     name: f1-race-insights-cache
     plan: free
     maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
 
 databases:
   - name: f1-race-insights-db

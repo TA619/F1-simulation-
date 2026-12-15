@@ -544,3 +544,43 @@ def test_health_strict_db_outage_versioned_cache_and_dotenv(
     assert str(loaded.model_path).replace("\\", "/") == "custom/model.joblib"
     assert loaded.cache_ttl_seconds == 120
     assert loaded.cors_origins == ("https://example.com",)
+
+
+def test_health_recovers_after_transient_init_db_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Startup init_db failures must return 503 on /health until deferred init_db succeeds."""
+    from sqlalchemy.exc import OperationalError
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    bundle = _fit_tiny_bundle()
+    attempts = {"count": 0}
+    real_init_db = init_db
+
+    def flaky_init_db(target_engine: Any) -> None:
+        attempts["count"] += 1
+        if attempts["count"] <= 4:
+            raise OperationalError("SELECT 1", {}, Exception("db starting"))
+        real_init_db(target_engine)
+
+    monkeypatch.setattr("api.main.create_db_engine", lambda _url: engine)
+    monkeypatch.setattr("api.main.init_db", flaky_init_db)
+    monkeypatch.setattr("api.main.time.sleep", lambda _s: None)
+
+    try:
+        with TestClient(create_app(cache=None, model_bundle=bundle)) as client:
+            # Startup ran 3 attempts and failed; 4th attempt on first /health also fails -> 503.
+            first = client.get("/health")
+            assert first.status_code == 503
+            assert first.json()["database"] == "unavailable"
+
+            # 5th attempt on second /health succeeds and marks schema initialized -> 200.
+            second = client.get("/health?strict=true")
+            assert second.status_code == 200
+            assert second.json()["database"] == "ok"
+    finally:
+        engine.dispose()

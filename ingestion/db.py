@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import URL, Engine, create_engine
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -42,9 +42,34 @@ def normalize_database_url(url: str) -> str:
     return url
 
 
+def _build_url_from_postgres_env() -> str | None:
+    """Build an escaped SQLAlchemy PostgreSQL URL from discrete POSTGRES_* env vars."""
+    host = os.getenv("POSTGRES_HOST")
+    if not host:
+        return None
+    port_raw = os.getenv("POSTGRES_PORT", "5432")
+    try:
+        port = int(port_raw)
+    except ValueError as exc:
+        raise ValueError(f"POSTGRES_PORT must be an integer, got {port_raw!r}") from exc
+    return URL.create(
+        "postgresql+psycopg2",
+        username=os.getenv("POSTGRES_USER", "f1user"),
+        password=os.getenv("POSTGRES_PASSWORD", "f1localdev"),
+        host=host,
+        port=port,
+        database=os.getenv("POSTGRES_DB", "f1_insights"),
+    ).render_as_string(hide_password=False)
+
+
 def get_database_url() -> str:
-    """Resolve the database URL from environment variables or .env fallback."""
-    raw_url = os.getenv("DATABASE_URL") or _load_dotenv_database_url() or DEFAULT_DATABASE_URL
+    """Resolve the database URL from environment variables, discrete PG vars, or .env."""
+    raw_url = (
+        os.getenv("DATABASE_URL")
+        or _build_url_from_postgres_env()
+        or _load_dotenv_database_url()
+        or DEFAULT_DATABASE_URL
+    )
     return normalize_database_url(raw_url)
 
 

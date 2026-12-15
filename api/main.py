@@ -89,6 +89,30 @@ CacheDep = Annotated[PredictionCache, Depends(_get_cache)]
 ModelDep = Annotated[RaceOutcomeModels | None, Depends(_get_model_bundle)]
 
 
+def _init_schema_with_retry(
+    db_engine: Engine,
+    logger: logging.Logger,
+    *,
+    attempts: int = 3,
+    delay_seconds: float = 0.5,
+) -> bool:
+    """Attempt schema initialization with brief retries; return whether schema is ready."""
+    for attempt in range(1, attempts + 1):
+        try:
+            init_db(db_engine)
+            return True
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "Schema initialization attempt %d/%d failed: %s",
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt < attempts:
+                time.sleep(delay_seconds)
+    return False
+
+
 def create_app(
     settings: ApiSettings | None = None,
     *,
@@ -104,11 +128,9 @@ def create_app(
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         owns_engine = engine is _UNSET
         db_engine = create_db_engine(cfg.database_url) if owns_engine else engine
+        schema_initialized = True
         if owns_engine and db_engine is not None:
-            try:
-                init_db(db_engine)
-            except SQLAlchemyError as exc:
-                api_logger.warning("Skipping schema initialization at startup: %s", exc)
+            schema_initialized = _init_schema_with_retry(db_engine, api_logger)
 
         owns_cache = cache is _UNSET
         if owns_cache:
@@ -133,6 +155,7 @@ def create_app(
 
         app_instance.state.settings = cfg
         app_instance.state.db_engine = db_engine
+        app_instance.state.schema_initialized = schema_initialized
         app_instance.state.cache = pred_cache
         app_instance.state.model_bundle = loaded_bundle
 
@@ -208,12 +231,21 @@ def create_app(
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health(
+        request: Request,
         db_engine: EngineDep,
         pred_cache: CacheDep,
         bundle: ModelDep,
         strict: bool = False,
     ) -> HealthResponse | JSONResponse:
-        db_ok = check_db_health(db_engine) if db_engine is not None else False
+        schema_ready = bool(getattr(request.app.state, "schema_initialized", True))
+        if not schema_ready and db_engine is not None:
+            try:
+                init_db(db_engine)
+                request.app.state.schema_initialized = True
+                schema_ready = True
+            except SQLAlchemyError as exc:
+                api_logger.warning("Deferred schema initialization failed: %s", exc)
+        db_ok = schema_ready and (check_db_health(db_engine) if db_engine is not None else False)
         redis_ok = pred_cache.ping() if pred_cache is not None else False
         model_loaded = bundle is not None
         overall = "ok" if (db_ok and model_loaded) else "degraded"

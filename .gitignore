@@ -36,6 +36,7 @@ node_modules/
 # Model binary artifacts & generated plots
 ml/artifacts/*.joblib
 ml/artifacts/*.png
+!ml/artifacts/checkpoint_comparison.png
 
 # OS / Editor
 .DS_Store
