@@ -2,6 +2,8 @@
 
 At any lap **N** of a Formula 1 race, this system predicts each driver's probability of winning and finishing on the podium using **only information available up to lap N**. It pairs a causal PostgreSQL ingestion and feature pipeline (`2023–2025`, `70` races / `77,617` completed laps / `84,136` causal driver-lap rows), chronologically validated XGBoost models, a Redis-cached FastAPI service, and a React + Recharts progressive replay dashboard packaged with Docker Compose and GitHub Actions CI.
 
+![F1 Live Race Win Probability Dashboard](docs/dashboard.png)
+
 ## Architecture
 
 Architectural decisions and rejected alternatives are recorded in [`DECISIONS.md`](DECISIONS.md) (see [`ADR-001`–`ADR-005`](DECISIONS.md)).
@@ -47,6 +49,8 @@ All model metrics are recorded in [`ml/artifacts/metrics.json`](ml/artifacts/met
 | **Baseline B (Current Position)** | **`0.0607`** | **`0.0145`** | **`0.1959`** | **`0.0651`** | **`0.1556`** | `0.0451` | **`75.0%`** | **`95.8%`** |
 
 - **Takeaway:** XGBoost improves on `Baseline A` across win/podium log loss and Brier scores on both splits, and outperforms `Baseline B` on `Test Podium Brier` (`0.0397` vs. `0.0451`) and early/mid-race test `podium_precision_at_3` (`0.778` vs. `0.750` at Lap 1; `0.806` vs. `0.764` at 25%; `0.833` vs. `0.819` at 50%). `Baseline B` remains stronger on overall win/podium log loss and late-race top-1 win accuracy (`75%–90%` checkpoints).
+
+![Top-1 Win Accuracy by Race Checkpoint](ml/artifacts/checkpoint_comparison.png)
 
 ### Live FastAPI + Postgres + Redis Benchmark (`2024_17`)
 
@@ -124,6 +128,7 @@ npm run build
 
 ```text
 ├── api/                 # FastAPI service, Redis cache, benchmark & Dockerfile
+├── docs/                # Dashboard screenshot assets
 ├── features/            # Causal feature engineering
 ├── frontend/            # Vite + React + Recharts app, Nginx config & Dockerfile
 ├── ingestion/           # Jolpica + OpenF1 clients, cleaning, and backfill
